@@ -12,7 +12,7 @@ class PicoYPlacaTest {
     @Test
     fun extractsLastNumericDigitFromPlate() {
         assertEquals('3', PicoYPlaca.lastDigit("ABC123"))
-        assertEquals('9', PicoYPlaca.lastDigit("XYZ98A"))
+        assertEquals('8', PicoYPlaca.lastDigit("XYZ98A"))
         assertEquals(null, PicoYPlaca.lastDigit("ABCDEF"))
     }
 
