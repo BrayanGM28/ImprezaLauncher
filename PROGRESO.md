@@ -61,6 +61,10 @@ Hito actual: M9 — Rendimiento, robustez, respaldo/exportar, QA final y guía d
   1. Ampliado `abiFilters` a `'arm64-v8a', 'armeabi-v7a', 'x86_64'` (evita `UnsatisfiedLinkError` en `libandroidx.graphics.path.so` / `libdatastore_shared_counter.so` si el userland es de 32 bits).
   2. Subido `targetSdk` a `29` (Android 10 nativo, `requestLegacyExternalStorage="true"` y fallback a ADB local en interruptores Wi-Fi/BT), reemplazado `QUERY_ALL_PACKAGES` por `<queries>`, acotado almacenamiento a `maxSdkVersion="29"` y creado ícono adaptativo propio (`ic_launcher`).
   3. Evitado el lanzamiento automático de Google Maps al primer arranque en `MainLauncherScreen`, movido `LauncherForegroundService.start` a `onStart()` con `try/catch`, agregado `keyDirectory.mkdirs()` en `LocalAdbClient` y añadido `CrashReportActivity` para mostrar en pantalla cualquier excepción fatal si ocurriera.
+- **Prueba 2 (build-6 / v0.2.0, 2026-12-23):**
+  - `CrashReportActivity` funcionó en el TS10 y capturó el error exacto: `PatternSyntaxException` en `LocalAdbClient.kt:162` por llave de cierre sin escapar `}` en `Task\{[^}]*#(\d+)[^}]*}` (motor regex ICU de Android).
+- **Corrección aplicada (v0.2.1):**
+  - Escapadas todas las llaves en `LocalAdbClient.taskBlockRegex` (`Task\{[^\}]*#(\d+)[^\}]*\}`) y agregada prueba unitaria en `LocalAdbParserTest.kt`. Verificados todos los demás `Regex` del proyecto.
 
 ## Próximo paso exacto (UNA acción concreta)
 Subir el repositorio a GitHub (`git add . && git commit ... && git push -u origin main`), esperar que **GitHub Actions** ejecute `testDebugUnitTest assembleDebug`, descargar `app-debug.apk` e instalarlo en el TS10 siguiendo `GUIA_INSTALACION.md`.

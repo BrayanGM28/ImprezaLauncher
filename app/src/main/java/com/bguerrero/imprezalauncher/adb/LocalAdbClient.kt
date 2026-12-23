@@ -149,7 +149,7 @@ class LocalAdbClient(context: Context) {
         return output.trim().ifBlank { "Redimensionada a $boundsArgument" }
     }
 
-    private fun parseTasks(output: String): List<AdbTaskInfo> {
+    internal fun parseTasks(output: String): List<AdbTaskInfo> {
         return taskBlockRegex.findAll(output).mapNotNull { match ->
             val taskId = match.groups[1]?.value?.toIntOrNull() ?: return@mapNotNull null
             val packageName = packageRegex.find(match.value)?.groups?.get(1)?.value.orEmpty()
@@ -157,9 +157,9 @@ class LocalAdbClient(context: Context) {
         }.distinctBy { it.taskId }.toList()
     }
 
-    private companion object {
+    internal companion object {
         const val ZLINK_PACKAGE = "com.zjinnova.zlink"
-        val taskBlockRegex = Regex("""Task\{[^}]*#(\d+)[^}]*}""")
+        val taskBlockRegex = Regex("""Task\{[^\}]*#(\d+)[^\}]*\}""")
         val packageRegex = Regex("""\bA=([A-Za-z0-9._]+)""")
     }
 }
