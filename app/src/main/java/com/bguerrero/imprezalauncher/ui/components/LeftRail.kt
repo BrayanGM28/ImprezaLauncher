@@ -114,7 +114,7 @@ fun LeftRail(
             )
             MetallicRailButton(
                 icon = LauncherIcons.ModeGrid,
-                label = currentMode.label,
+                label = currentMode.railLabel,
                 isActive = currentMode != ScreenMode.BASE && !isSettingsOpen,
                 onClick = onModeClick,
                 onLongClick = onModeLongClick,

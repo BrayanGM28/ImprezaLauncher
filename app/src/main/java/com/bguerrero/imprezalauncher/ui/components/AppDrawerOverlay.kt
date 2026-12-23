@@ -160,13 +160,13 @@ fun AppDrawerOverlay(
 
                 // Cuadrícula de íconos grandes
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 112.dp),
+                    columns = GridCells.Adaptive(minSize = 132.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
                     contentPadding = PaddingValues(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(visibleApps, key = { it.packageName }) { app ->
                         val isFullscreen = app.packageName in fullscreenPackages
@@ -186,8 +186,8 @@ fun AppDrawerOverlay(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(54.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .size(74.dp)
+                                    .clip(RoundedCornerShape(16.dp))
                                     .background(Color.White.copy(alpha = 0.06f)),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -196,7 +196,7 @@ fun AppDrawerOverlay(
                                         bitmap = app.icon,
                                         contentDescription = app.label,
                                         contentScale = ContentScale.Fit,
-                                        modifier = Modifier.size(48.dp),
+                                        modifier = Modifier.size(66.dp),
                                     )
                                 } else {
                                     BasicText(

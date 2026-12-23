@@ -126,6 +126,36 @@ object ObdCatalog {
             baseUnit = "hp", min = 0.0, max = 160.0, decimals = 0, pid = null, fast = true,
             zone = CarZone.HOOD, epsilon = 1.0,
         ),
+        ObdVariable(
+            id = "timing", shortName = "Avance", fullName = "Avance de encendido",
+            baseUnit = "°", min = -20.0, max = 60.0, decimals = 1, pid = 0x0E, bytes = 1, fast = true,
+            zone = CarZone.HOOD, epsilon = 0.5,
+        ) { it[0] / 2.0 - 64.0 },
+        ObdVariable(
+            id = "pedal", shortName = "Pedal", fullName = "Posición del pedal",
+            baseUnit = "%", min = 0.0, max = 100.0, decimals = 0, pid = 0x49, bytes = 1, fast = true,
+            zone = CarZone.HOOD, epsilon = 0.8,
+        ) { it[0] * 100.0 / 255.0 },
+        ObdVariable(
+            id = "baro", shortName = "Baro.", fullName = "Presión barométrica",
+            baseUnit = "kPa", min = 50.0, max = 110.0, decimals = 0, pid = 0x33, bytes = 1,
+            zone = CarZone.GRILLE, unitKind = ObdUnitKind.PRESSURE, epsilon = 0.5,
+        ) { it[0].toDouble() },
+        ObdVariable(
+            id = "abs_load", shortName = "Carga abs.", fullName = "Carga absoluta del motor",
+            baseUnit = "%", min = 0.0, max = 120.0, decimals = 0, pid = 0x43, bytes = 2, fast = true,
+            zone = CarZone.HOOD, epsilon = 0.8,
+        ) { ab(it) * 100.0 / 255.0 },
+        ObdVariable(
+            id = "fuel_rate", shortName = "Consumo", fullName = "Consumo instantáneo (L/h)",
+            baseUnit = "L/h", min = 0.0, max = 30.0, decimals = 1, pid = null, fast = true,
+            zone = CarZone.HOOD, epsilon = 0.1,
+        ),
+        ObdVariable(
+            id = "economy", shortName = "Rend.", fullName = "Rendimiento instantáneo (km/L)",
+            baseUnit = "km/L", min = 0.0, max = 35.0, decimals = 1, pid = null, fast = true,
+            zone = CarZone.HOOD, epsilon = 0.2,
+        ),
     )
 
     val byId: Map<String, ObdVariable> = all.associateBy { it.id }

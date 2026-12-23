@@ -43,7 +43,12 @@ fun GaugePickerOverlay(
     onDismiss: () -> Unit,
 ) {
     val colors = ImprezaThemeTokens.colors
-    val variables = ObdCatalog.all.filter { it.id in supportedIds && (it.id == currentId || it.id !in unavailableIds) }
+    val availablePool = if (supportedIds.isNotEmpty()) {
+        ObdCatalog.all.filter { it.id in supportedIds }
+    } else {
+        ObdCatalog.all
+    }
+    val variables = availablePool.filter { it.id == currentId || it.id !in unavailableIds }
 
     Box(
         modifier = Modifier

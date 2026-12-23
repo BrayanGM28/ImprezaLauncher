@@ -13,9 +13,13 @@ val LocalImprezaColors = staticCompositionLocalOf { NightPalette }
 @Composable
 fun ImprezaTheme(
     isDayMode: Boolean = false,
+    glassOpacity: Float = 0.72f,
     content: @Composable () -> Unit,
 ) {
-    val palette = if (isDayMode) DayPalette else NightPalette
+    val base = if (isDayMode) DayPalette else NightPalette
+    val palette = base.copy(
+        glassFill = base.glassFill.copy(alpha = glassOpacity.coerceIn(0.45f, 0.90f)),
+    )
     CompositionLocalProvider(LocalImprezaColors provides palette) {
         content()
     }

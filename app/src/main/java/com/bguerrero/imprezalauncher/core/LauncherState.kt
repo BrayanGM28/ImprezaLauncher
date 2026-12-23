@@ -3,17 +3,19 @@ package com.bguerrero.imprezalauncher.core
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.ImageBitmap
 
-/** Modos principales de pantalla (§5). */
-enum class ScreenMode(val label: String) {
-    BASE("Base"),
-    MULTIMEDIA("Multimedia"),
-    MAP("Mapa"),
+/** Modos principales de pantalla (§5 + modos dedicados solicitados). */
+enum class ScreenMode(val label: String, val railLabel: String) {
+    BASE("Base", "Base"),
+    MULTIMEDIA("Multimedia + Maps", "Multim."),
+    MAP("Solo Maps", "Mapa"),
+    SOLO_MULTIMEDIA("Solo Multimedia", "Media"),
     ;
 
     fun next(): ScreenMode = when (this) {
         BASE -> MULTIMEDIA
         MULTIMEDIA -> MAP
-        MAP -> BASE
+        MAP -> SOLO_MULTIMEDIA
+        SOLO_MULTIMEDIA -> BASE
     }
 }
 

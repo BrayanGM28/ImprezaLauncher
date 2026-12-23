@@ -68,7 +68,23 @@ class LocalAdbClient(context: Context) {
     suspend fun applyWindowLayouts(
         port: Int,
         targets: List<AdbResizeTarget>,
+        componentResolver: (String) -> String? = { null },
     ): AdbWindowBatchResult = withDevice(port) { device ->
+        // Paso 1: asegurar que cada app se inicie en modo freeform (--windowingMode 5)
+        for (target in targets) {
+            val comp = componentResolver(target.packageName)
+            val startCmd = if (comp != null) {
+                "am start -n $comp --windowingMode 5"
+            } else {
+                "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ${target.packageName} --windowingMode 5"
+            }
+            try {
+                runShell(device, startCmd)
+            } catch (_: IOException) {
+            }
+        }
+        Thread.sleep(350)
+
         val tasks = parseTasks(runShell(device, "dumpsys activity activities"))
         var successfulResizes = 0
         val messages = targets.map { target ->
@@ -92,13 +108,22 @@ class LocalAdbClient(context: Context) {
         withContext(Dispatchers.IO) {
             require(port in 1..65535) { "Puerto ADB fuera de rango" }
             val keyPair = loadOrCreateKeyPair()
-            Dadb.create(
-                "127.0.0.1",
-                port,
-                keyPair = keyPair,
-                connectTimeout = 3_500,
-                socketTimeout = 5_000,
-            ).use(action)
+            val portsToTry = listOf(port, if (port == 5555) 9876 else 5555).distinct()
+            var lastError: IOException? = null
+            for (candidatePort in portsToTry) {
+                try {
+                    return@withContext Dadb.create(
+                        "127.0.0.1",
+                        candidatePort,
+                        keyPair = keyPair,
+                        connectTimeout = 2_500,
+                        socketTimeout = 5_000,
+                    ).use(action)
+                } catch (error: IOException) {
+                    lastError = error
+                }
+            }
+            throw (lastError ?: IOException("No se pudo conectar por ADB local en los puertos 5555/9876"))
         }
 
     @Synchronized

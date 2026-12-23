@@ -313,6 +313,10 @@ class ObdRepository(private val context: Context) : ObdDataSource {
         if (("load" in ids && "rpm" in ids) || "maf" in ids) {
             ids.add("est_power_hp")
         }
+        if ("maf" in ids) {
+            ids.add("fuel_rate")
+            if ("speed" in ids) ids.add("economy")
+        }
         return ids
     }
 
@@ -324,6 +328,12 @@ class ObdRepository(private val context: Context) : ObdDataSource {
 
         while (isUiVisible && activeTransport?.isOpen == true) {
             val cur = settings
+            val needMaf = "est_power_hp" in cur.dialVariableIds ||
+                "fuel_rate" in cur.dialVariableIds ||
+                "economy" in cur.dialVariableIds
+            val needSpeed = "economy" in cur.dialVariableIds
+            val derivedIds = setOf("est_power_hp", "fuel_rate", "economy")
+
             // Solo pedir variables visibles en diales + alertas básicas de seguridad
             val desiredIds = (cur.dialVariableIds + listOf(
                 "coolant",
@@ -333,11 +343,14 @@ class ObdRepository(private val context: Context) : ObdDataSource {
                 "iat",
                 "oil_temp",
                 "fuel_level",
-            ) + if ("est_power_hp" in cur.dialVariableIds) listOf("maf") else emptyList())
-                .filter { it in supportedIds && it != "est_power_hp" }
+            ) + (if (needMaf) listOf("maf") else emptyList()) +
+                (if (needSpeed) listOf("speed") else emptyList()))
+                .filter { it in supportedIds && it !in derivedIds }
                 .distinct()
+            val dialSet = cur.dialVariableIds.toSet()
             val fastIds = desiredIds.filter { ObdCatalog.get(it).fast }
-            val slowIds = desiredIds.filterNot { ObdCatalog.get(it).fast }
+            val slowDialIds = desiredIds.filter { !ObdCatalog.get(it).fast && it in dialSet }
+            val slowBgIds = desiredIds.filter { !ObdCatalog.get(it).fast && it !in dialSet }
 
             // Modo reposo si RPM == 0 durante más de 20 s
             val currentRpm = lastValues["rpm"]
@@ -356,16 +369,26 @@ class ObdRepository(private val context: Context) : ObdDataSource {
                 engineOffSinceMs = 0L
             }
 
-            // Una variable rápida por ciclo y una lenta adicional cada 3 ciclos (~5–8 PIDs/s).
+            // En el primer ciclo lee todos los diales visibles para no dejar ninguno en "-"; luego rota
             var changed = false
-            val idsToRead = buildList {
-                if (fastIds.isNotEmpty()) {
-                    add(fastIds[fastCursor % fastIds.size])
-                    fastCursor++
-                }
-                if (cycle % 3 == 0 && slowIds.isNotEmpty()) {
-                    add(slowIds[slowCursor % slowIds.size])
-                    slowCursor++
+            val idsToRead = if (cycle == 0) {
+                desiredIds
+            } else {
+                buildList {
+                    if (fastIds.isNotEmpty()) {
+                        add(fastIds[fastCursor % fastIds.size])
+                        fastCursor++
+                    }
+                    if (slowDialIds.isNotEmpty()) {
+                        add(slowDialIds[slowCursor % slowDialIds.size])
+                        slowCursor++
+                    } else if (cycle % 3 == 0 && slowBgIds.isNotEmpty()) {
+                        add(slowBgIds[slowCursor % slowBgIds.size])
+                        slowCursor++
+                    }
+                    if (cycle % 4 == 0 && slowBgIds.isNotEmpty() && slowDialIds.isNotEmpty()) {
+                        add(slowBgIds[(slowCursor + cycle) % slowBgIds.size])
+                    }
                 }
             }
             for (id in idsToRead) {
@@ -392,7 +415,7 @@ class ObdRepository(private val context: Context) : ObdDataSource {
 
             }
 
-            // Calcular potencia estimada si se usa en algún dial
+            // Calcular potencia, consumo y rendimiento si se muestran en algún dial
             if ("est_power_hp" in cur.dialVariableIds) {
                 val estHp = ObdCatalog.estimatePowerHp(
                     loadPct = lastValues["load"],
@@ -405,6 +428,25 @@ class ObdRepository(private val context: Context) : ObdDataSource {
                     val prev = lastValues["est_power_hp"]
                     if (prev == null || abs(estHp - prev) >= 1.0) {
                         lastValues["est_power_hp"] = estHp
+                        changed = true
+                    }
+                }
+            }
+            val mafVal = lastValues["maf"]
+            if (mafVal != null && ("fuel_rate" in cur.dialVariableIds || "economy" in cur.dialVariableIds)) {
+                // Gasolina estequiométrica 14.7:1, densidad ~737 g/L
+                val lph = (mafVal * 3600.0 / (14.7 * 737.0)).coerceIn(0.0, 40.0)
+                val prevFuel = lastValues["fuel_rate"]
+                if (prevFuel == null || abs(lph - prevFuel) >= 0.1) {
+                    lastValues["fuel_rate"] = lph
+                    changed = true
+                }
+                val spd = lastValues["speed"]
+                if (spd != null && lph > 0.05 && "economy" in cur.dialVariableIds) {
+                    val kml = (spd / lph).coerceIn(0.0, 35.0)
+                    val prevEcon = lastValues["economy"]
+                    if (prevEcon == null || abs(kml - prevEcon) >= 0.2) {
+                        lastValues["economy"] = kml
                         changed = true
                     }
                 }

@@ -180,14 +180,48 @@ class DefaultWindowController(context: Context) : WindowController {
             message = "Abriendo ventanas para modo ${mode.label}…",
         )
 
+        if (strategy.requiresAdbResize) {
+            try {
+                val report = withTaskQueryRateLimit {
+                    adbClient.applyWindowLayouts(
+                        port = settings.adbLocalPort,
+                        targets = placements.map { AdbResizeTarget(it.packageName, it.bounds) },
+                        componentResolver = { pkg ->
+                            appContext.packageManager.getLaunchIntentForPackage(pkg)?.component?.flattenToShortString()
+                        },
+                    )
+                }
+                val message = report.messages.joinToString(" · ").ifBlank {
+                    "ADB no encontró tareas para redimensionar."
+                }
+                _labState.value = _labState.value.copy(
+                    isBusy = false,
+                    adbConnected = true,
+                    message = message,
+                    tasks = report.tasks,
+                    selectedTaskId = _labState.value.selectedTaskId
+                        ?.takeIf { id -> report.tasks.any { it.taskId == id } },
+                )
+                return WindowOperationResult(report.successfulResizes == placements.size, message)
+            } catch (error: IOException) {
+                // Si ADB aún no está autorizado o conectado, informar sin secuestrar la pantalla con apps a pantalla completa
+                val msg = "Autoriza ADB local en Ajustes → Diagnóstico para abrir ventanas flotantes (${error.message ?: "sin conexión"})"
+                _labState.value = _labState.value.copy(
+                    isBusy = false,
+                    adbConnected = false,
+                    message = msg,
+                )
+                return WindowOperationResult(false, msg)
+            }
+        }
+
         val launchError = withContext(Dispatchers.Main.immediate) {
             try {
                 val mapPlacement = placements.firstOrNull { it.packageName == mapPackage }
-                    ?: return@withContext "No se definió el rectángulo de Maps."
-                if (!launchPackage(mapPackage, mapPlacement.bounds.takeIf { strategy.useLaunchBounds })) {
+                if (mapPlacement != null && !launchPackage(mapPackage, mapPlacement.bounds.takeIf { strategy.useLaunchBounds })) {
                     return@withContext "Maps no está instalado o no tiene actividad de inicio."
                 }
-                if (mode == ScreenMode.MULTIMEDIA) {
+                if (mode == ScreenMode.MULTIMEDIA || mode == ScreenMode.SOLO_MULTIMEDIA) {
                     val mediaPlacement = placements.firstOrNull { it.packageName == mediaPackage }
                         ?: return@withContext "No se definió el rectángulo multimedia."
                     if (!launchMediaApp(mediaPlacement.bounds.takeIf { strategy.useLaunchBounds })) {
@@ -203,46 +237,13 @@ class DefaultWindowController(context: Context) : WindowController {
         }
 
         if (launchError != null) return reportFailure(launchError)
-        if (!strategy.requiresAdbResize) {
-            val message = if (strategy.useLaunchBounds) {
-                "Modo ${mode.label}: apps abiertas con LaunchBounds."
-            } else {
-                "Modo ${mode.label}: apps abiertas a pantalla completa."
-            }
-            _labState.value = _labState.value.copy(isBusy = false, message = message)
-            return WindowOperationResult(true, message)
+        val message = if (strategy.useLaunchBounds) {
+            "Modo ${mode.label}: apps abiertas con LaunchBounds."
+        } else {
+            "Modo ${mode.label}: apps abiertas a pantalla completa."
         }
-
-        delay(700)
-        return try {
-            val report = withTaskQueryRateLimit {
-                adbClient.applyWindowLayouts(
-                    settings.adbLocalPort,
-                    placements.map { AdbResizeTarget(it.packageName, it.bounds) },
-                )
-            }
-            val message = report.messages.joinToString(" · ").ifBlank {
-                "ADB no encontró tareas para redimensionar."
-            }
-            _labState.value = _labState.value.copy(
-                isBusy = false,
-                adbConnected = true,
-                message = message,
-                tasks = report.tasks,
-                selectedTaskId = _labState.value.selectedTaskId
-                    ?.takeIf { id -> report.tasks.any { it.taskId == id } },
-            )
-            WindowOperationResult(report.successfulResizes == placements.size, message)
-        } catch (error: IOException) {
-            val message =
-                "ADB no respondió; se usaron LaunchBounds como respaldo. ${error.message.orEmpty()}".trim()
-            _labState.value = _labState.value.copy(
-                isBusy = false,
-                adbConnected = false,
-                message = message,
-            )
-            WindowOperationResult(false, message)
-        }
+        _labState.value = _labState.value.copy(isBusy = false, message = message)
+        return WindowOperationResult(true, message)
     }
 
     private fun launchPackage(packageName: String, bounds: Rect?): Boolean {
@@ -329,6 +330,9 @@ private object WindowLayouts {
         )
         ScreenMode.MAP -> listOf(
             WindowPlacement(mapPackage, bounds(Rect(188, 24, 1976, 1176), settings)),
+        )
+        ScreenMode.SOLO_MULTIMEDIA -> listOf(
+            WindowPlacement(mediaPackage, bounds(Rect(188, 24, 1976, 1176), settings)),
         )
     }
 

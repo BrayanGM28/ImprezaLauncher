@@ -2,6 +2,7 @@ package com.bguerrero.imprezalauncher.ui.screens
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings
@@ -153,7 +154,11 @@ fun MainLauncherScreen(
     var gaugePickerIndex by remember { mutableStateOf<Int?>(null) }
     var showModeMenu by remember { mutableStateOf(false) }
     var showConnectionsPanel by remember { mutableStateOf(false) }
+    var showConnectionsMenu by remember { mutableStateOf(false) }
+    var showRadioMenu by remember { mutableStateOf(false) }
+    var showSystemSettingsMenu by remember { mutableStateOf(false) }
     var showZlinkProtectionDialog by remember { mutableStateOf(false) }
+    var initialMapsApplied by remember { mutableStateOf(false) }
     var backupStatusMessage by remember { mutableStateOf<String?>(null) }
     var recentLogLines by remember { mutableStateOf(emptyList<String>()) }
     var statusToast by remember { mutableStateOf<String?>(null) }
@@ -264,30 +269,10 @@ fun MainLauncherScreen(
     val updateSettings: ((LauncherSettings) -> LauncherSettings) -> Unit = { transform ->
         scope.launch { preferencesRepository.update(transform) }
     }
-    LaunchedEffect(
-        resumeGeneration,
-        modeChangeCounter,
-        currentMode,
-        isSettingsOpen,
-        isSettingsLoaded,
-        settings.onboardingCompleted,
-        settings.windowStrategy,
-        settings.adbLocalPort,
-        settings.defaultMapApp,
-        settings.windowOffsetLeftPx,
-        settings.windowOffsetTopPx,
-        settings.windowOffsetRightPx,
-        settings.windowOffsetBottomPx,
-        mediaState.source,
-    ) {
-        // Evitar secuestrar la pantalla lanzando Maps al primer arranque antes de ver el launcher
-        val shouldApply = isSettingsLoaded &&
-            settings.onboardingCompleted &&
-            !isSettingsOpen &&
-            (modeChangeCounter > 0 || (resumeGeneration > 0 && currentMode != ScreenMode.BASE))
-        if (shouldApply) {
+    val triggerApplyMode: (ScreenMode) -> Unit = { targetMode ->
+        scope.launch {
             val result = windowController.applyMode(
-                mode = currentMode,
+                mode = targetMode,
                 settings = settings,
                 mapPackage = settings.defaultMapApp.packageName,
                 mediaPackage = mediaRepository.packageForSource(mediaState.source),
@@ -299,20 +284,36 @@ fun MainLauncherScreen(
         }
     }
 
-    ImprezaTheme(isDayMode = isDayMode) {
+    LaunchedEffect(
+        isSettingsLoaded,
+        settings.onboardingCompleted,
+        settings.autoOpenMapsInBase,
+    ) {
+        if (isSettingsLoaded && settings.onboardingCompleted && settings.autoOpenMapsInBase && !initialMapsApplied) {
+            initialMapsApplied = true
+            triggerApplyMode(ScreenMode.BASE)
+        }
+    }
+
+    ImprezaTheme(isDayMode = isDayMode, glassOpacity = settings.glassOpacity) {
         val colors = ImprezaThemeTokens.colors
 
         Box(modifier = Modifier.fillMaxSize()) {
-            // Fondo estelar cacheado a pantalla completa con intensidad configurable
-            StarfieldBackground(starIntensity = settings.starIntensity)
+            // Fondo estelar cacheado a pantalla completa con personalización completa
+            StarfieldBackground(
+                starIntensity = settings.starIntensity,
+                starCount = settings.starCount,
+                starSizeScale = settings.starSizeScale,
+                nebulaIntensity = settings.nebulaIntensity,
+            )
 
-            // Ajuste barato de brillo del fondo sin blur ni recomposiciones pesadas
+            // Ajuste barato de brillo/oscuridad del fondo sin blur ni recomposiciones pesadas
             val brightnessDelta = settings.backgroundBrightness - 1f
             if (brightnessDelta < -0.01f) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = (-brightnessDelta).coerceIn(0f, 0.5f))),
+                        .background(Color.Black.copy(alpha = (-brightnessDelta).coerceIn(0f, 0.82f))),
                 )
             } else if (brightnessDelta > 0.01f) {
                 Box(
@@ -352,12 +353,16 @@ fun MainLauncherScreen(
                         scope.launch { pagerState.animateScrollToPage(1) }
                     },
                     onModeClick = {
+                        showModeMenu = true
+                    },
+                    onModeLongClick = {
                         isSettingsOpen = false
                         isAppDrawerOpen = false
-                        currentMode = currentMode.next()
+                        val next = currentMode.next()
+                        currentMode = next
                         modeChangeCounter++
+                        triggerApplyMode(next)
                     },
-                    onModeLongClick = { showModeMenu = true },
                     onConnectionsClick = {
                         showConnectionsPanel = true
                         connectivityRepository.refresh()
@@ -369,11 +374,7 @@ fun MainLauncherScreen(
                         }
                     },
                     onConnectionsLongClick = {
-                        try {
-                            context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
-                        } catch (error: ActivityNotFoundException) {
-                            statusToast = "No se pudieron abrir los ajustes inalámbricos"
-                        }
+                        showConnectionsMenu = true
                     },
                     onAppsClick = {
                         isSettingsOpen = false
@@ -389,15 +390,15 @@ fun MainLauncherScreen(
                             statusToast = "No se pudo abrir Radio FM"
                         }
                     },
-                    onRadioLongClick = { statusToast = "Sonido / DSP y BT fábrica (M6)" },
+                    onRadioLongClick = { showRadioMenu = true },
                     onSettingsClick = {
-                        isAppDrawerOpen = false
-                        isSettingsOpen = !isSettingsOpen
-                        if (isSettingsOpen) {
-                            recentLogLines = logger.readRecentLines(80)
+                        if (!openSystemActivity(context, Intent(Settings.ACTION_SETTINGS))) {
+                            if (!appCatalogRepository.launchApp("com.android.settings", settings)) {
+                                statusToast = "No se pudieron abrir los ajustes del sistema"
+                            }
                         }
                     },
-                    onSettingsLongClick = { statusToast = "Ajustes del carro / Canbus (M6)" },
+                    onSettingsLongClick = { showSystemSettingsMenu = true },
                 )
 
                 // Área de contenido principal
@@ -414,8 +415,9 @@ fun MainLauncherScreen(
                             ) {
                                 WindowPlaceholderPanel(
                                     title = settings.defaultMapApp.label,
-                                    subtitle = stringResource(R.string.placeholder_maps_subtitle),
+                                    subtitle = "Toca para abrir o ubicar en ventana",
                                     icon = LauncherIcons.MapPin,
+                                    onClick = { triggerApplyMode(ScreenMode.BASE) },
                                     modifier = Modifier
                                         .weight(1000f)
                                         .fillMaxHeight(),
@@ -441,14 +443,8 @@ fun MainLauncherScreen(
                                         shortcuts = shortcuts,
                                         onDismissAlert = { obdRepository.silenceCurrentAlert() },
                                         onGaugeClick = { metric ->
-                                            if (isObdConnected) {
-                                                gaugePickerIndex = settings.dialVariableIds.indexOf(metric.id)
-                                                    .takeIf { it >= 0 }
-                                            } else {
-                                                statusToast = obdSnapshot.statusMessage.ifBlank {
-                                                    "Conecta el OBD para ver las variables soportadas"
-                                                }
-                                            }
+                                            gaugePickerIndex = settings.dialVariableIds.indexOf(metric.id)
+                                                .takeIf { it >= 0 }
                                         },
                                         onGaugeLongClick = {
                                             settingsInitialSection = "VEHICLE_PANEL"
@@ -483,6 +479,7 @@ fun MainLauncherScreen(
                                         onExpand = {
                                             currentMode = ScreenMode.MULTIMEDIA
                                             modeChangeCounter++
+                                            triggerApplyMode(ScreenMode.MULTIMEDIA)
                                         },
                                         onExpandLongClick = {
                                             mediaRepository.openActiveSourceApp()
@@ -510,16 +507,18 @@ fun MainLauncherScreen(
                             ) {
                                 WindowPlaceholderPanel(
                                     title = mediaState.source.label,
-                                    subtitle = stringResource(R.string.placeholder_media_subtitle),
+                                    subtitle = "Toca para abrir ventana multimedia",
                                     icon = LauncherIcons.MusicNote,
+                                    onClick = { triggerApplyMode(ScreenMode.MULTIMEDIA) },
                                     modifier = Modifier
                                         .weight(1196f)
                                         .fillMaxHeight(),
                                 )
                                 WindowPlaceholderPanel(
                                     title = settings.defaultMapApp.label,
-                                    subtitle = stringResource(R.string.mode_multimedia),
+                                    subtitle = "Toca para ubicar Maps",
                                     icon = LauncherIcons.MapPin,
+                                    onClick = { triggerApplyMode(ScreenMode.MULTIMEDIA) },
                                     modifier = Modifier
                                         .weight(568f)
                                         .fillMaxHeight(),
@@ -530,8 +529,19 @@ fun MainLauncherScreen(
                         ScreenMode.MAP -> {
                             WindowPlaceholderPanel(
                                 title = settings.defaultMapApp.label,
-                                subtitle = stringResource(R.string.placeholder_map_full_subtitle),
+                                subtitle = "Toca para abrir Solo Maps",
                                 icon = LauncherIcons.MapPin,
+                                onClick = { triggerApplyMode(ScreenMode.MAP) },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
+                        ScreenMode.SOLO_MULTIMEDIA -> {
+                            WindowPlaceholderPanel(
+                                title = mediaState.source.label,
+                                subtitle = "Toca para abrir Solo Multimedia",
+                                icon = LauncherIcons.MusicNote,
+                                onClick = { triggerApplyMode(ScreenMode.SOLO_MULTIMEDIA) },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -746,6 +756,18 @@ fun MainLauncherScreen(
                                     if (!result.success) statusToast = result.message
                                 }
                             },
+                            onOpenWifiSettings = {
+                                showConnectionsPanel = false
+                                if (!openSystemActivity(context, Intent(Settings.ACTION_WIFI_SETTINGS))) {
+                                    statusToast = "No se pudieron abrir las redes Wi-Fi"
+                                }
+                            },
+                            onOpenBluetoothSettings = {
+                                showConnectionsPanel = false
+                                if (!openSystemActivity(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS))) {
+                                    statusToast = "No se pudieron abrir los dispositivos Bluetooth"
+                                }
+                            },
                             onRequestLocationPermission = {
                                 locationPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
                             },
@@ -765,6 +787,87 @@ fun MainLauncherScreen(
                                     statusToast = "No se pudieron abrir los ajustes inalámbricos"
                                 }
                             },
+                        )
+                    }
+
+                    if (showConnectionsMenu) {
+                        QuickActionsMenuOverlay(
+                            title = "Conexiones del sistema",
+                            actions = listOf(
+                                "Elegir red Wi-Fi" to {
+                                    showConnectionsMenu = false
+                                    if (!openSystemActivity(context, Intent(Settings.ACTION_WIFI_SETTINGS))) {
+                                        statusToast = "No se pudo abrir Wi-Fi"
+                                    }
+                                },
+                                "Elegir dispositivo Bluetooth" to {
+                                    showConnectionsMenu = false
+                                    if (!openSystemActivity(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS))) {
+                                        statusToast = "No se pudo abrir Bluetooth"
+                                    }
+                                },
+                                "Todos los ajustes de red" to {
+                                    showConnectionsMenu = false
+                                    if (!openSystemActivity(context, Intent(Settings.ACTION_WIRELESS_SETTINGS))) {
+                                        statusToast = "No se pudieron abrir los ajustes inalámbricos"
+                                    }
+                                },
+                            ),
+                            onDismiss = { showConnectionsMenu = false },
+                        )
+                    }
+
+                    if (showRadioMenu) {
+                        QuickActionsMenuOverlay(
+                            title = "Audio y teléfono",
+                            actions = listOf(
+                                "Sonido / DSP" to {
+                                    showRadioMenu = false
+                                    if (!openComponent(context, "com.qf.soundeffect", "com.qf.soundeffect.SoundActivity")) {
+                                        statusToast = "No se encontró DSP de fábrica"
+                                    }
+                                },
+                                "Bluetooth / Teléfono de fábrica" to {
+                                    showRadioMenu = false
+                                    if (!openComponent(context, "com.qf.bluetooth", "com.qf.bluetooth.BluetoothActivity")) {
+                                        statusToast = "No se encontró Bluetooth de fábrica"
+                                    }
+                                },
+                            ),
+                            onDismiss = { showRadioMenu = false },
+                        )
+                    }
+
+                    if (showSystemSettingsMenu) {
+                        QuickActionsMenuOverlay(
+                            title = "Ajustes del sistema y vehículo",
+                            actions = listOf(
+                                "Ajustes del carro (QF)" to {
+                                    showSystemSettingsMenu = false
+                                    if (!openComponent(context, "com.qf.carsettings", "com.qf.carsettings.activity.CarSettingsActivity")) {
+                                        statusToast = "No se encontraron los ajustes del carro"
+                                    }
+                                },
+                                "Canbus / Vehículo" to {
+                                    showSystemSettingsMenu = false
+                                    if (!openComponent(context, "com.qf.vehicle", "com.qf.vehicle.activities.VehicleMainActivity")) {
+                                        statusToast = "No se encontró la app de Canbus"
+                                    }
+                                },
+                                "Ajustes de Android" to {
+                                    showSystemSettingsMenu = false
+                                    if (!openSystemActivity(context, Intent(Settings.ACTION_SETTINGS))) {
+                                        statusToast = "No se pudieron abrir los ajustes de Android"
+                                    }
+                                },
+                                "Opciones de desarrollador" to {
+                                    showSystemSettingsMenu = false
+                                    if (!openSystemActivity(context, Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))) {
+                                        statusToast = "No se pudieron abrir las opciones de desarrollador"
+                                    }
+                                },
+                            ),
+                            onDismiss = { showSystemSettingsMenu = false },
                         )
                     }
 
@@ -848,7 +951,9 @@ fun MainLauncherScreen(
                                                     currentMode = mode
                                                     modeChangeCounter++
                                                     isSettingsOpen = false
+                                                    isAppDrawerOpen = false
                                                     showModeMenu = false
+                                                    triggerApplyMode(mode)
                                                 }
                                                 .padding(horizontal = 16.dp),
                                             contentAlignment = Alignment.CenterStart,
@@ -942,11 +1047,12 @@ private fun WindowPlaceholderPanel(
     title: String,
     subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = ImprezaThemeTokens.colors
     GlassPanel(
-        modifier = modifier,
+        modifier = modifier.clickable(onClick = onClick),
         cornerRadius = 10.dp,
         showBorder = true,
     ) {
@@ -982,5 +1088,83 @@ private fun WindowPlaceholderPanel(
                 style = ImprezaTypography.trackArtist.copy(color = colors.textMuted),
             )
         }
+    }
+}
+
+@Composable
+private fun QuickActionsMenuOverlay(
+    title: String,
+    actions: List<Pair<String, () -> Unit>>,
+    onDismiss: () -> Unit,
+) {
+    val colors = ImprezaThemeTokens.colors
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xAA020612))
+            .clickable(onClick = onDismiss),
+        contentAlignment = Alignment.Center,
+    ) {
+        GlassPanel(
+            modifier = Modifier.width(380.dp),
+            cornerRadius = 18.dp,
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                BasicText(
+                    text = title,
+                    style = ImprezaTypography.greeting.copy(color = colors.text),
+                )
+                for ((label, action) in actions) {
+                    val shape = RoundedCornerShape(12.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .clip(shape)
+                            .background(Color.White.copy(alpha = 0.06f), shape)
+                            .border(0.75.dp, colors.glassBorder, shape)
+                            .clickable(onClick = action)
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        BasicText(
+                            text = label,
+                            style = ImprezaTypography.settingsItem.copy(color = colors.text),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun openSystemActivity(context: android.content.Context, intent: Intent): Boolean {
+    return try {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        true
+    } catch (_: Exception) {
+        false
+    }
+}
+
+private fun openComponent(
+    context: android.content.Context,
+    packageName: String,
+    className: String,
+): Boolean {
+    return try {
+        val intent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            component = ComponentName(packageName, className)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    } catch (_: Exception) {
+        false
     }
 }

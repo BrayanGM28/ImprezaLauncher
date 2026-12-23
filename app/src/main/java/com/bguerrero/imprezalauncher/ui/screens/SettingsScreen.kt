@@ -428,16 +428,40 @@ private fun AppearanceSection(
         )
     }
     SettingStepperRow(
+        label = "Cantidad de estrellas",
+        valueText = "${settings.starCount}",
+        onDecrease = { onUpdate { it.copy(starCount = (it.starCount - 200).coerceIn(200, 3000)) } },
+        onIncrease = { onUpdate { it.copy(starCount = (it.starCount + 200).coerceIn(200, 3000)) } },
+    )
+    SettingStepperRow(
+        label = "Tamaño de estrellas",
+        valueText = String.format(Locale.US, "%.1f×", settings.starSizeScale),
+        onDecrease = { onUpdate { it.copy(starSizeScale = (it.starSizeScale - 0.2f).coerceIn(0.6f, 2.0f)) } },
+        onIncrease = { onUpdate { it.copy(starSizeScale = (it.starSizeScale + 0.2f).coerceIn(0.6f, 2.0f)) } },
+    )
+    SettingStepperRow(
         label = "Intensidad de estrellas",
         valueText = "${(settings.starIntensity * 100).toInt()} %",
         onDecrease = { onUpdate { it.copy(starIntensity = (it.starIntensity - 0.1f).coerceIn(0f, 1f)) } },
         onIncrease = { onUpdate { it.copy(starIntensity = (it.starIntensity + 0.1f).coerceIn(0f, 1f)) } },
     )
     SettingStepperRow(
-        label = "Brillo del fondo",
+        label = "Intensidad de nebulosa",
+        valueText = "${(settings.nebulaIntensity * 100).toInt()} %",
+        onDecrease = { onUpdate { it.copy(nebulaIntensity = (it.nebulaIntensity - 0.15f).coerceIn(0f, 1.5f)) } },
+        onIncrease = { onUpdate { it.copy(nebulaIntensity = (it.nebulaIntensity + 0.15f).coerceIn(0f, 1.5f)) } },
+    )
+    SettingStepperRow(
+        label = "Oscuridad / brillo del fondo",
         valueText = "${(settings.backgroundBrightness * 100).toInt()} %",
-        onDecrease = { onUpdate { it.copy(backgroundBrightness = (it.backgroundBrightness - 0.05f).coerceIn(0.5f, 1.2f)) } },
-        onIncrease = { onUpdate { it.copy(backgroundBrightness = (it.backgroundBrightness + 0.05f).coerceIn(0.5f, 1.2f)) } },
+        onDecrease = { onUpdate { it.copy(backgroundBrightness = (it.backgroundBrightness - 0.05f).coerceIn(0.2f, 1.2f)) } },
+        onIncrease = { onUpdate { it.copy(backgroundBrightness = (it.backgroundBrightness + 0.05f).coerceIn(0.2f, 1.2f)) } },
+    )
+    SettingStepperRow(
+        label = "Opacidad de paneles de vidrio",
+        valueText = "${(settings.glassOpacity * 100).toInt()} %",
+        onDecrease = { onUpdate { it.copy(glassOpacity = (it.glassOpacity - 0.05f).coerceIn(0.45f, 0.90f)) } },
+        onIncrease = { onUpdate { it.copy(glassOpacity = (it.glassOpacity + 0.05f).coerceIn(0.45f, 0.90f)) } },
     )
 }
 
@@ -1275,6 +1299,11 @@ private fun WindowsSection(
         options = WindowStrategy.entries.map { it to it.label },
         selected = settings.windowStrategy,
         onSelect = { st -> onUpdate { it.copy(windowStrategy = st) } },
+    )
+    SettingToggleRow(
+        label = "Abrir Maps automáticamente al iniciar en Base",
+        checked = settings.autoOpenMapsInBase,
+        onToggle = { onUpdate { it.copy(autoOpenMapsInBase = !it.autoOpenMapsInBase) } },
     )
     SettingStepperRow(
         label = "Desfase borde superior (px)",

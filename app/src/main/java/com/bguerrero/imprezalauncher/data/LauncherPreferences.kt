@@ -97,7 +97,11 @@ data class LauncherSettings(
     val latitude: Double = 4.7110,         // editable por el usuario
     val longitude: Double = -74.0721,      // editable por el usuario
     val starIntensity: Float = 1.0f,       // 0f..1f
-    val backgroundBrightness: Float = 1.0f, // 0.5f..1.2f
+    val starCount: Int = 900,              // 200..3000
+    val starSizeScale: Float = 1.0f,       // 0.6f..2.0f
+    val nebulaIntensity: Float = 1.0f,     // 0f..1.5f
+    val backgroundBrightness: Float = 1.0f, // 0.2f..1.2f
+    val glassOpacity: Float = 0.72f,       // 0.45f..0.90f
 
     // 3. Panel del vehículo
     val dialVariableIds: List<String> = listOf("coolant", "battery", "load", "iat"),
@@ -160,6 +164,7 @@ data class LauncherSettings(
 
     // 10. Ventanas
     val windowStrategy: WindowStrategy = WindowStrategy.LOCAL_ADB,
+    val autoOpenMapsInBase: Boolean = false,
     val windowOffsetLeftPx: Int = 0,
     val windowOffsetTopPx: Int = 0,
     val windowOffsetRightPx: Int = 0,
@@ -187,7 +192,11 @@ data class LauncherSettings(
         obj.put("latitude", latitude)
         obj.put("longitude", longitude)
         obj.put("starIntensity", starIntensity.toDouble())
+        obj.put("starCount", starCount)
+        obj.put("starSizeScale", starSizeScale.toDouble())
+        obj.put("nebulaIntensity", nebulaIntensity.toDouble())
         obj.put("backgroundBrightness", backgroundBrightness.toDouble())
+        obj.put("glassOpacity", glassOpacity.toDouble())
 
         val dials = JSONArray()
         dialVariableIds.forEach { dials.put(it) }
@@ -238,6 +247,7 @@ data class LauncherSettings(
         obj.put("adbLocalPort", adbLocalPort)
 
         obj.put("windowStrategy", windowStrategy.name)
+        obj.put("autoOpenMapsInBase", autoOpenMapsInBase)
         obj.put("windowOffsetLeftPx", windowOffsetLeftPx)
         obj.put("windowOffsetTopPx", windowOffsetTopPx)
         obj.put("windowOffsetRightPx", windowOffsetRightPx)
@@ -366,7 +376,11 @@ data class LauncherSettings(
                     latitude = obj.optDouble("latitude", defaults.latitude),
                     longitude = obj.optDouble("longitude", defaults.longitude),
                     starIntensity = obj.optDouble("starIntensity", defaults.starIntensity.toDouble()).toFloat().coerceIn(0f, 1f),
-                    backgroundBrightness = obj.optDouble("backgroundBrightness", defaults.backgroundBrightness.toDouble()).toFloat().coerceIn(0.5f, 1.2f),
+                    starCount = obj.optInt("starCount", defaults.starCount).coerceIn(200, 3000),
+                    starSizeScale = obj.optDouble("starSizeScale", defaults.starSizeScale.toDouble()).toFloat().coerceIn(0.6f, 2.0f),
+                    nebulaIntensity = obj.optDouble("nebulaIntensity", defaults.nebulaIntensity.toDouble()).toFloat().coerceIn(0f, 1.5f),
+                    backgroundBrightness = obj.optDouble("backgroundBrightness", defaults.backgroundBrightness.toDouble()).toFloat().coerceIn(0.2f, 1.2f),
+                    glassOpacity = obj.optDouble("glassOpacity", defaults.glassOpacity.toDouble()).toFloat().coerceIn(0.45f, 0.90f),
                     dialVariableIds = if (dials.size == 4) dials else defaults.dialVariableIds,
                     coolantWarnC = coolantWarn,
                     coolantCritC = coolantCrit,
@@ -409,6 +423,7 @@ data class LauncherSettings(
                     ),
                     adbLocalPort = obj.optInt("adbLocalPort", defaults.adbLocalPort).coerceIn(1, 65535),
                     windowStrategy = enumOrDefault(obj.optString("windowStrategy"), defaults.windowStrategy),
+                    autoOpenMapsInBase = obj.optBoolean("autoOpenMapsInBase", defaults.autoOpenMapsInBase),
                     windowOffsetLeftPx = obj.optInt("windowOffsetLeftPx", defaults.windowOffsetLeftPx),
                     windowOffsetTopPx = obj.optInt("windowOffsetTopPx", defaults.windowOffsetTopPx),
                     windowOffsetRightPx = obj.optInt("windowOffsetRightPx", defaults.windowOffsetRightPx),

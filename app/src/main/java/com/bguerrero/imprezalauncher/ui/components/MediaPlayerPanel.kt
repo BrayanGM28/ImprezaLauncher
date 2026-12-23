@@ -87,64 +87,22 @@ fun MediaPlayerPanel(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Fila superior: solo Fuente (izq.) y Expandir (der.)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 56.dp, height = 38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .clickable { showSourcePicker = !showSourcePicker },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Image(
-                            imageVector = LauncherIcons.MusicSource,
-                            contentDescription = stringResource(R.string.media_source_button),
-                            colorFilter = ColorFilter.tint(colors.textSoft),
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(width = 56.dp, height = 38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .combinedClickable(
-                                onClick = onExpand,
-                                onLongClick = onExpandLongClick,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Image(
-                            imageVector = LauncherIcons.Expand,
-                            contentDescription = stringResource(R.string.media_expand_button),
-                            colorFilter = ColorFilter.tint(colors.textSoft),
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-
-                // Centro: carátula real (cacheada) o placeholder estilizado + título/artista o estado vacío
+                // Zona superior: carátula grande a la izq., info al centro y Expandir + Fuente apilados a la der.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(vertical = 4.dp),
+                        .padding(bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    val artShape = RoundedCornerShape(14.dp)
+                    val artShape = RoundedCornerShape(16.dp)
                     Box(
                         modifier = Modifier
-                            .fillMaxHeight(0.92f)
+                            .fillMaxHeight()
                             .aspectRatio(1f)
                             .clip(artShape)
                             .background(
@@ -155,7 +113,7 @@ fun MediaPlayerPanel(
                                 ),
                                 artShape,
                             )
-                            .border(1.dp, Color.White.copy(alpha = 0.12f), artShape)
+                            .border(1.dp, Color.White.copy(alpha = 0.14f), artShape)
                             .combinedClickable(
                                 onClick = {},
                                 onDoubleClick = onExpand,
@@ -179,18 +137,20 @@ fun MediaPlayerPanel(
                                 },
                                 contentDescription = media.title,
                                 colorFilter = ColorFilter.tint(colors.accent.copy(alpha = 0.9f)),
-                                modifier = Modifier.size(40.dp),
+                                modifier = Modifier.size(46.dp),
                             )
                         }
                     }
 
                     Column(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
                         verticalArrangement = Arrangement.Center,
                     ) {
                         BasicText(
                             text = if (media.hasActiveSession) media.title else stringResource(R.string.media_empty_title),
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             style = ImprezaTypography.trackTitle.copy(color = colors.text),
                         )
@@ -235,6 +195,48 @@ fun MediaPlayerPanel(
                                     ),
                                 )
                             }
+                        }
+                    }
+
+                    // Columna derecha: Expandir arriba y Fuente justo debajo (según referencia de Brayan)
+                    Column(
+                        modifier = Modifier.fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Top),
+                        horizontalAlignment = Alignment.End,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 50.dp, height = 42.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .combinedClickable(
+                                    onClick = onExpand,
+                                    onLongClick = onExpandLongClick,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                imageVector = LauncherIcons.Expand,
+                                contentDescription = stringResource(R.string.media_expand_button),
+                                colorFilter = ColorFilter.tint(colors.textSoft),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(width = 50.dp, height = 42.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .clickable { showSourcePicker = !showSourcePicker },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                imageVector = LauncherIcons.MusicSource,
+                                contentDescription = stringResource(R.string.media_source_button),
+                                colorFilter = ColorFilter.tint(colors.textSoft),
+                                modifier = Modifier.size(22.dp),
+                            )
                         }
                     }
                 }

@@ -24,12 +24,16 @@ import kotlin.random.Random
 
 /**
  * Fondo estelar con nebulosa pregenerado en un único Bitmap cacheado (§6 y §14).
- * Evita desenfoques y cálculos en cada frame.
+ * Personalizable en cantidad de estrellas, tamaño, intensidad y nebulosa manteniendo
+ * la estética azul marino estelar.
  */
 @Composable
 fun StarfieldBackground(
     modifier: Modifier = Modifier,
     starIntensity: Float = 1f,
+    starCount: Int = 900,
+    starSizeScale: Float = 1f,
+    nebulaIntensity: Float = 1f,
 ) {
     val colors = ImprezaThemeTokens.colors
     val density = LocalDensity.current
@@ -38,13 +42,27 @@ fun StarfieldBackground(
         val widthPx = with(density) { maxWidth.roundToPx() }.coerceAtLeast(1)
         val heightPx = with(density) { maxHeight.roundToPx() }.coerceAtLeast(1)
         val clampedIntensity = starIntensity.coerceIn(0f, 1f)
+        val clampedCount = starCount.coerceIn(200, 3000)
+        val clampedSize = starSizeScale.coerceIn(0.6f, 2.0f)
+        val clampedNebula = nebulaIntensity.coerceIn(0f, 1.5f)
 
-        val bitmap: ImageBitmap = remember(colors.isDay, widthPx, heightPx, clampedIntensity) {
+        val bitmap: ImageBitmap = remember(
+            colors.isDay,
+            widthPx,
+            heightPx,
+            clampedIntensity,
+            clampedCount,
+            clampedSize,
+            clampedNebula,
+        ) {
             generateStarfieldBitmap(
                 width = widthPx,
                 height = heightPx,
                 colors = colors,
                 starIntensity = clampedIntensity,
+                starCount = clampedCount,
+                starSizeScale = clampedSize,
+                nebulaIntensity = clampedNebula,
             ).asImageBitmap()
         }
 
@@ -62,8 +80,10 @@ private fun generateStarfieldBitmap(
     height: Int,
     colors: ImprezaColorPalette,
     starIntensity: Float,
+    starCount: Int,
+    starSizeScale: Float,
+    nebulaIntensity: Float,
 ): Bitmap {
-    // Escala máxima razonable si por algún motivo la ventana creciera demasiado
     val scale = max(width / 2000f, height / 1200f).coerceAtLeast(1f)
     val targetW = (width / scale).toInt().coerceAtLeast(1)
     val targetH = (height / scale).toInt().coerceAtLeast(1)
@@ -84,47 +104,47 @@ private fun generateStarfieldBitmap(
     )
     canvas.drawRect(0f, 0f, targetW.toFloat(), targetH.toFloat(), paint)
 
-    // 2. Manchas difusas de nebulosa (precalculadas con gradientes radiales suaves)
-    val nebulaBase = colors.nebula.toArgb()
-    val nebulaAlpha = (nebulaBase ushr 24) and 0xFF
-    val nebulaRgb = nebulaBase and 0x00FFFFFF
-    val nebulaSpots = listOf(
-        Triple(0.20f, 0.28f, 0.44f),
-        Triple(0.76f, 0.22f, 0.40f),
-        Triple(0.62f, 0.78f, 0.48f),
-        Triple(0.32f, 0.82f, 0.36f),
-    )
-    for ((fx, fy, fr) in nebulaSpots) {
-        val cx = targetW * fx
-        val cy = targetH * fy
-        val radius = max(targetW, targetH) * fr
-        val centerColor = ((nebulaAlpha * 0.55f).toInt().coerceIn(0, 255) shl 24) or nebulaRgb
-        val midColor = ((nebulaAlpha * 0.20f).toInt().coerceIn(0, 255) shl 24) or nebulaRgb
-        val edgeColor = nebulaRgb // alpha 0
-        paint.shader = RadialGradient(
-            cx,
-            cy,
-            radius,
-            intArrayOf(centerColor, midColor, edgeColor),
-            floatArrayOf(0f, 0.45f, 1f),
-            Shader.TileMode.CLAMP,
+    // 2. Manchas difusas de nebulosa (intensidad ajustable)
+    if (nebulaIntensity > 0.02f) {
+        val nebulaBase = colors.nebula.toArgb()
+        val nebulaAlpha = (((nebulaBase ushr 24) and 0xFF) * nebulaIntensity).toInt().coerceIn(0, 255)
+        val nebulaRgb = nebulaBase and 0x00FFFFFF
+        val nebulaSpots = listOf(
+            Triple(0.20f, 0.28f, 0.44f),
+            Triple(0.76f, 0.22f, 0.40f),
+            Triple(0.62f, 0.78f, 0.48f),
+            Triple(0.32f, 0.82f, 0.36f),
         )
-        canvas.drawCircle(cx, cy, radius, paint)
+        for ((fx, fy, fr) in nebulaSpots) {
+            val cx = targetW * fx
+            val cy = targetH * fy
+            val radius = max(targetW, targetH) * fr
+            val centerColor = ((nebulaAlpha * 0.55f).toInt().coerceIn(0, 255) shl 24) or nebulaRgb
+            val midColor = ((nebulaAlpha * 0.20f).toInt().coerceIn(0, 255) shl 24) or nebulaRgb
+            val edgeColor = nebulaRgb // alpha 0
+            paint.shader = RadialGradient(
+                cx,
+                cy,
+                radius,
+                intArrayOf(centerColor, midColor, edgeColor),
+                floatArrayOf(0f, 0.45f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawCircle(cx, cy, radius, paint)
+        }
     }
 
-    // 3. Estrellas deterministas (≈900 puntos, 0.6–1.8 px)
+    // 3. Estrellas deterministas (cantidad, tamaño e intensidad configurables)
     paint.shader = null
     val effectiveStarsAlpha = colors.starsVisibleAlpha * starIntensity
     if (effectiveStarsAlpha > 0.02f) {
-        val rng = Random(20140420) // semilla fija para un cielo estable
-        val starCount = 900
+        val rng = Random(20140420)
         for (i in 0 until starCount) {
             val sx = rng.nextFloat() * targetW
             val sy = rng.nextFloat() * targetH
-            val radius = 0.6f + rng.nextFloat() * 1.2f
+            val radius = (0.6f + rng.nextFloat() * 1.2f) * starSizeScale
             val brightness = (0.25f + rng.nextFloat() * 0.75f) * effectiveStarsAlpha
             val alpha = (brightness * 255f).toInt().coerceIn(0, 255)
-            // Pequeña variación entre blanco frío y azulado muy suave
             val starColor = if (i % 7 == 0) {
                 (alpha shl 24) or 0xC8E0FF
             } else {

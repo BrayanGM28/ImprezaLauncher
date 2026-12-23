@@ -65,6 +65,16 @@ Hito actual: M9 — Rendimiento, robustez, respaldo/exportar, QA final y guía d
   - `CrashReportActivity` funcionó en el TS10 y capturó el error exacto: `PatternSyntaxException` en `LocalAdbClient.kt:162` por llave de cierre sin escapar `}` en `Task\{[^}]*#(\d+)[^}]*}` (motor regex ICU de Android).
 - **Corrección aplicada (v0.2.1):**
   - Escapadas todas las llaves en `LocalAdbClient.taskBlockRegex` (`Task\{[^\}]*#(\d+)[^\}]*\}`) y agregada prueba unitaria en `LocalAdbParserTest.kt`. Verificados todos los demás `Regex` del proyecto.
+- **Prueba 3 en carro real (build-7 / v0.2.1, 2026-12-23):**
+  - El launcher abrió en el TS10, mostró el Impreza, diales OBD2 en vivo, carátula y controles de YouTube Music / Radio FM y el mini panel de Conexiones.
+  - Hallazgos reportados por Brayan y corregidos en **v0.3.0**:
+    1. Botón **Ajustes** de la columna ahora abre Ajustes del sistema (y al mantener presionado: Ajustes del carro QF, Canbus, Android, Desarrollador); Ajustes del launcher sigue en página 2 arriba a la derecha.
+    2. Ventanas/Modos: `Modo` ahora abre el selector con **Base**, **Multimedia + Maps**, **Solo Maps** y **Solo Multimedia**; eliminado el bucle en `ON_RESUME` que re-lanzaba YouTube Music/Maps a pantalla completa al volver con Home; ADB local ahora inicia con `--windowingMode 5` y prueba puertos `5555`/`9876` automáticamente; tocar el marco de Maps abre/ubica Maps.
+    3. **OBD2**: ya no cierra el socket Bluetooth en `onPause()` al cambiar de pantalla (mantiene la conexión viva y solo pausa en `SCREEN_OFF`); lee todos los diales visibles en el ciclo 0; añadidos `timing`, `pedal`, `baro`, `abs_load`, `fuel_rate` y `economy`; el selector de diales funciona conectado o desconectado.
+    4. **Personalización del fondo**: agregados controles para cantidad de estrellas (200–3000), tamaño de estrellas (0.6×–2.0×), intensidad de nebulosa (0–150 %), oscuridad hasta 20 % y opacidad de paneles de vidrio (45–90 %).
+    5. **Conexiones**: toque largo en la columna o sobre Wi-Fi/Bluetooth abre directamente `ACTION_WIFI_SETTINGS` / `ACTION_BLUETOOTH_SETTINGS`.
+    6. **Reproductor**: carátula más grande a la izquierda, título/artista corridos y botón **Fuente** movido al lado derecho debajo de **Expandir**.
+    7. **Cajón de Apps**: íconos ampliados (`74 dp` / `66 dp` en celdas de `132 dp`).
 
 ## Próximo paso exacto (UNA acción concreta)
 Subir el repositorio a GitHub (`git add . && git commit ... && git push -u origin main`), esperar que **GitHub Actions** ejecute `testDebugUnitTest assembleDebug`, descargar `app-debug.apk` e instalarlo en el TS10 siguiendo `GUIA_INSTALACION.md`.

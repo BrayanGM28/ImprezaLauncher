@@ -1,8 +1,10 @@
 package com.bguerrero.imprezalauncher.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -36,6 +38,8 @@ fun ConnectionsMiniPanel(
     onDismiss: () -> Unit,
     onToggleWifi: (Boolean) -> Unit,
     onToggleBluetooth: (Boolean) -> Unit,
+    onOpenWifiSettings: () -> Unit,
+    onOpenBluetoothSettings: () -> Unit,
     onRequestLocationPermission: () -> Unit,
     onOpenLocationSettings: () -> Unit,
     onOpenWirelessSettings: () -> Unit,
@@ -47,7 +51,7 @@ fun ConnectionsMiniPanel(
         GlassPanel(
             modifier = Modifier
                 .fillMaxWidth(0.88f)
-                .widthIn(max = 560.dp),
+                .widthIn(max = 580.dp),
         ) {
             Column(
                 modifier = Modifier
@@ -57,20 +61,22 @@ fun ConnectionsMiniPanel(
             ) {
                 DialogHeading("Conexiones", onDismiss)
                 ConnectivityToggleRow(
-                    title = "Wi-Fi",
+                    title = "Wi-Fi (mantén presionado para elegir red)",
                     detail = state.wifiName ?: state.wifiMessage,
                     checked = state.wifiEnabled,
                     enabled = !state.isBusy,
                     onToggle = onToggleWifi,
+                    onLongPress = onOpenWifiSettings,
                 )
                 ConnectivityToggleRow(
-                    title = "Bluetooth",
+                    title = "Bluetooth (mantén presionado para dispositivos)",
                     detail = state.bluetoothDeviceNames.takeIf { it.isNotEmpty() }
                         ?.joinToString(", ")
                         ?: state.bluetoothMessage,
                     checked = state.bluetoothEnabled,
                     enabled = !state.isBusy,
                     onToggle = onToggleBluetooth,
+                    onLongPress = onOpenBluetoothSettings,
                 )
                 if (!state.locationPermissionGranted) {
                     M6ActionButton(
@@ -83,8 +89,25 @@ fun ConnectionsMiniPanel(
                         onClick = onOpenLocationSettings,
                     )
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    androidx.compose.foundation.layout.Box(modifier = Modifier.weight(1f)) {
+                        M6ActionButton(
+                            text = "Redes Wi-Fi",
+                            onClick = onOpenWifiSettings,
+                        )
+                    }
+                    androidx.compose.foundation.layout.Box(modifier = Modifier.weight(1f)) {
+                        M6ActionButton(
+                            text = "Dispositivos Bluetooth",
+                            onClick = onOpenBluetoothSettings,
+                        )
+                    }
+                }
                 M6ActionButton(
-                    text = "Ajustes Wi-Fi y Bluetooth del sistema",
+                    text = "Todos los ajustes de red",
                     onClick = onOpenWirelessSettings,
                 )
             }
@@ -196,6 +219,7 @@ private fun DialogHeading(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConnectivityToggleRow(
     title: String,
@@ -203,6 +227,7 @@ private fun ConnectivityToggleRow(
     checked: Boolean,
     enabled: Boolean,
     onToggle: (Boolean) -> Unit,
+    onLongPress: (() -> Unit)? = null,
 ) {
     val colors = ImprezaThemeTokens.colors
     Row(
@@ -210,7 +235,11 @@ private fun ConnectivityToggleRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(Color.White.copy(alpha = 0.045f))
-            .clickable(enabled = enabled) { onToggle(!checked) }
+            .combinedClickable(
+                enabled = enabled,
+                onClick = { onToggle(!checked) },
+                onLongClick = onLongPress,
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

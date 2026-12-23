@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         imprezaApp.mediaRepository.setUiVisible(true)
+        // Mantener OBD2 conectado al cambiar a Maps/Multimedia/Ajustes; solo asegurar que esté iniciado
         imprezaApp.obdRepository.setUiVisible(true)
         imprezaApp.connectivityRepository.refresh()
         imprezaApp.maintenanceRepository.setGpsFallbackActive(true)
@@ -55,7 +56,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         imprezaApp.mediaRepository.setUiVisible(false)
-        imprezaApp.obdRepository.setUiVisible(false)
+        // No cerrar el socket OBD al cambiar de pantalla; solo se pausa al apagar pantalla (LauncherForegroundService)
         imprezaApp.maintenanceRepository.setGpsFallbackActive(false)
         imprezaApp.maintenanceRepository.flushOdometer()
     }
