@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">LauncherCarro</string>
+    <string name="welcome_message">Tu pantalla de inicio para el auto</string>
+</resources>
