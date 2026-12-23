@@ -113,9 +113,12 @@ class ConnectivityRepository(context: Context) {
     }
 
     init {
-        registerReceiver()
-        requestBluetoothProfiles()
-        refresh()
+        try {
+            registerReceiver()
+            requestBluetoothProfiles()
+            refresh()
+        } catch (_: Throwable) {
+        }
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
@@ -236,10 +239,13 @@ class ConnectivityRepository(context: Context) {
         when (strategy) {
             ConnectivityStrategy.PUBLIC_API -> {
                 val manager = wifiManager ?: throw IOException("El servicio Wi-Fi no está disponible")
-                if (!manager.setWifiEnabled(enabled)) {
-                    throw IOException("Android rechazó el cambio del interruptor Wi-Fi")
+                @Suppress("DEPRECATION")
+                if (manager.setWifiEnabled(enabled)) {
+                    if (enabled) "Solicitud de encendido enviada" else "Solicitud de apagado enviada"
+                } else {
+                    // En targetSdk 29 Android restringe setWifiEnabled; intentar fallback vía ADB local
+                    adbClient.setWifiEnabled(port, enabled)
                 }
-                if (enabled) "Solicitud de encendido enviada" else "Solicitud de apagado enviada"
             }
             ConnectivityStrategy.LOCAL_ADB -> adbClient.setWifiEnabled(port, enabled)
         }
@@ -254,11 +260,13 @@ class ConnectivityRepository(context: Context) {
         when (strategy) {
             ConnectivityStrategy.PUBLIC_API -> {
                 val adapter = bluetoothAdapter ?: throw IOException("El adaptador Bluetooth no está disponible")
+                @Suppress("DEPRECATION")
                 val accepted = if (enabled) adapter.enable() else adapter.disable()
-                if (!accepted) {
-                    throw IOException("Android rechazó el cambio del interruptor Bluetooth")
+                if (accepted) {
+                    if (enabled) "Solicitud de encendido enviada" else "Solicitud de apagado enviada"
+                } else {
+                    adbClient.setBluetoothEnabled(port, enabled)
                 }
-                if (enabled) "Solicitud de encendido enviada" else "Solicitud de apagado enviada"
             }
             ConnectivityStrategy.LOCAL_ADB -> adbClient.setBluetoothEnabled(port, enabled)
         }

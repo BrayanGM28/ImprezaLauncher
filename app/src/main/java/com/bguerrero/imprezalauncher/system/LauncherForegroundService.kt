@@ -45,8 +45,13 @@ class LauncherForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        ensureChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
+        try {
+            ensureChannel()
+            startForeground(NOTIFICATION_ID, buildNotification())
+        } catch (_: Throwable) {
+            stopSelf()
+            return
+        }
         registerScreenReceiver()
         (application as? ImprezaApp)?.logger?.log("SERVICE", "LauncherForegroundService iniciado")
     }

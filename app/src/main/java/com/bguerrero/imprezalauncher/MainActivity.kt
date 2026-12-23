@@ -24,7 +24,6 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
-        LauncherForegroundService.start(this)
         setContent {
             MainLauncherScreen(
                 preferencesRepository = imprezaApp.preferencesRepository,
@@ -38,6 +37,11 @@ class MainActivity : ComponentActivity() {
                 logger = imprezaApp.logger,
             )
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        LauncherForegroundService.start(this)
     }
 
     override fun onResume() {

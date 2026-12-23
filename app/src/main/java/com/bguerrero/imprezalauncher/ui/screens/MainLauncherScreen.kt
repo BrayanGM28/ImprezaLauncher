@@ -143,6 +143,7 @@ fun MainLauncherScreen(
     }
 
     var currentMode by remember { mutableStateOf(ScreenMode.BASE) }
+    var modeChangeCounter by remember { mutableIntStateOf(0) }
     var isSettingsOpen by remember { mutableStateOf(false) }
     var isAppDrawerOpen by remember { mutableStateOf(false) }
     var shortcutPickerSlot by remember { mutableStateOf<Int?>(null) }
@@ -265,8 +266,11 @@ fun MainLauncherScreen(
     }
     LaunchedEffect(
         resumeGeneration,
+        modeChangeCounter,
         currentMode,
         isSettingsOpen,
+        isSettingsLoaded,
+        settings.onboardingCompleted,
         settings.windowStrategy,
         settings.adbLocalPort,
         settings.defaultMapApp,
@@ -276,7 +280,12 @@ fun MainLauncherScreen(
         settings.windowOffsetBottomPx,
         mediaState.source,
     ) {
-        if (resumeGeneration > 0 && !isSettingsOpen) {
+        // Evitar secuestrar la pantalla lanzando Maps al primer arranque antes de ver el launcher
+        val shouldApply = isSettingsLoaded &&
+            settings.onboardingCompleted &&
+            !isSettingsOpen &&
+            (modeChangeCounter > 0 || (resumeGeneration > 0 && currentMode != ScreenMode.BASE))
+        if (shouldApply) {
             val result = windowController.applyMode(
                 mode = currentMode,
                 settings = settings,
@@ -346,6 +355,7 @@ fun MainLauncherScreen(
                         isSettingsOpen = false
                         isAppDrawerOpen = false
                         currentMode = currentMode.next()
+                        modeChangeCounter++
                     },
                     onModeLongClick = { showModeMenu = true },
                     onConnectionsClick = {
@@ -470,7 +480,10 @@ fun MainLauncherScreen(
                                         onSeek = { sec -> mediaRepository.seekTo(sec) },
                                         onToggleShuffle = { mediaRepository.toggleShuffle() },
                                         onToggleRepeat = { mediaRepository.toggleRepeat() },
-                                        onExpand = { currentMode = ScreenMode.MULTIMEDIA },
+                                        onExpand = {
+                                            currentMode = ScreenMode.MULTIMEDIA
+                                            modeChangeCounter++
+                                        },
                                         onExpandLongClick = {
                                             mediaRepository.openActiveSourceApp()
                                         },
@@ -833,6 +846,7 @@ fun MainLauncherScreen(
                                                 )
                                                 .clickable {
                                                     currentMode = mode
+                                                    modeChangeCounter++
                                                     isSettingsOpen = false
                                                     showModeMenu = false
                                                 }

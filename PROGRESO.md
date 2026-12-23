@@ -54,7 +54,13 @@ Hito actual: M9 — Rendimiento, robustez, respaldo/exportar, QA final y guía d
 - Precisión del respaldo GPS para odómetro y lanzamiento de apps con `LaunchBounds`.
 
 ## Resultados de pruebas en el radio (pegados por Brayan)
-(Pendiente de compilar en GitHub Actions e instalar en el TS10 siguiendo `GUIA_INSTALACION.md`.)
+- **Prueba 1 (build-5, 2026-12-23):**
+  - En el TS10 instaló con el ícono genérico de Android (`ImprezaLaunc..`), pero al abrirlo no inició.
+  - En el celular (Android moderno), Google Play Protect bloqueó la instalación (`"App blocked to protect your device — This app can request access to sensitive data"`).
+- **Correcciones aplicadas (v0.2.0):**
+  1. Ampliado `abiFilters` a `'arm64-v8a', 'armeabi-v7a', 'x86_64'` (evita `UnsatisfiedLinkError` en `libandroidx.graphics.path.so` / `libdatastore_shared_counter.so` si el userland es de 32 bits).
+  2. Subido `targetSdk` a `29` (Android 10 nativo, `requestLegacyExternalStorage="true"` y fallback a ADB local en interruptores Wi-Fi/BT), reemplazado `QUERY_ALL_PACKAGES` por `<queries>`, acotado almacenamiento a `maxSdkVersion="29"` y creado ícono adaptativo propio (`ic_launcher`).
+  3. Evitado el lanzamiento automático de Google Maps al primer arranque en `MainLauncherScreen`, movido `LauncherForegroundService.start` a `onStart()` con `try/catch`, agregado `keyDirectory.mkdirs()` en `LocalAdbClient` y añadido `CrashReportActivity` para mostrar en pantalla cualquier excepción fatal si ocurriera.
 
 ## Próximo paso exacto (UNA acción concreta)
 Subir el repositorio a GitHub (`git add . && git commit ... && git push -u origin main`), esperar que **GitHub Actions** ejecute `testDebugUnitTest assembleDebug`, descargar `app-debug.apk` e instalarlo en el TS10 siguiendo `GUIA_INSTALACION.md`.

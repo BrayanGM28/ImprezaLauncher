@@ -1,6 +1,7 @@
 package com.bguerrero.imprezalauncher
 
 import android.app.Application
+import android.content.Intent
 import com.bguerrero.imprezalauncher.apps.AppCatalogRepository
 import com.bguerrero.imprezalauncher.connectivity.ConnectivityRepository
 import com.bguerrero.imprezalauncher.core.RollingLogger
@@ -11,6 +12,9 @@ import com.bguerrero.imprezalauncher.media.MediaRepository
 import com.bguerrero.imprezalauncher.obd.ObdRepository
 import com.bguerrero.imprezalauncher.windows.DefaultWindowController
 import com.bguerrero.imprezalauncher.windows.WindowController
+import java.io.PrintWriter
+import java.io.StringWriter
+import kotlin.system.exitProcess
 
 /**
  * Aplicación principal de ImprezaLauncher.
@@ -56,6 +60,27 @@ class ImprezaApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        // Sin trabajo pesado en el arranque en frío.
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            val sw = StringWriter()
+            throwable.printStackTrace(PrintWriter(sw))
+            val trace = "Thread: ${thread.name}\n$sw"
+            try {
+                logger.log("CRASH", trace)
+                val intent = Intent(this, CrashReportActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TASK or
+                            Intent.FLAG_ACTIVITY_NO_ANIMATION,
+                    )
+                    putExtra(CrashReportActivity.EXTRA_TRACE, trace.take(6000))
+                }
+                startActivity(intent)
+                android.os.Process.killProcess(android.os.Process.myPid())
+                exitProcess(10)
+            } catch (_: Throwable) {
+                previousHandler?.uncaughtException(thread, throwable)
+            }
+        }
     }
 }

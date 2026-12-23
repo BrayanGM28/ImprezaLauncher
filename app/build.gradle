@@ -11,16 +11,17 @@ android {
 
     defaultConfig {
         applicationId 'com.bguerrero.imprezalauncher'
-        // Radio TS10 real: Android 10 (API 29), arm64-v8a
+        // Radio TS10 real: Android 10 (API 29)
         minSdk 29
-        // POR VALIDAR: targetSdk 28 habilita WifiManager.setWifiEnabled y BT enable/disable.
-        // Si da problemas al compilar o instalar, cambiar a 29 y mover interruptores a ADB local.
-        targetSdk 28
-        versionCode 1
-        versionName '0.1.0-m0'
+        // targetSdk 29 evita bloqueos de Play Protect por targetSdk < 29 y es nativo en Android 10.
+        // Los interruptores Wi-Fi/BT soportan fallback a ADB local cuando Android 10 bloquea la API pública.
+        targetSdk 29
+        versionCode 2
+        versionName '0.2.0'
 
         ndk {
-            abiFilters 'arm64-v8a'
+            // Incluye arm64-v8a y armeabi-v7a por si el firmware del radio usa userland de 32 bits
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
         }
     }
 

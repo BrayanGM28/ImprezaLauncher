@@ -104,6 +104,7 @@ class LocalAdbClient(context: Context) {
     @Synchronized
     private fun loadOrCreateKeyPair(): AdbKeyPair {
         return try {
+            if (!keyDirectory.exists()) keyDirectory.mkdirs()
             if (!privateKeyFile.exists() || !publicKeyFile.exists()) {
                 AdbKeyPair.generate(privateKeyFile, publicKeyFile)
             }
