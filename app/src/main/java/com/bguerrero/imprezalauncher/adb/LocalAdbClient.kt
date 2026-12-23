@@ -153,7 +153,7 @@ class LocalAdbClient(context: Context) {
             val taskId = match.groups[1]?.value?.toIntOrNull() ?: return@mapNotNull null
             val packageName = packageRegex.find(match.value)?.groups?.get(1)?.value.orEmpty()
             AdbTaskInfo(taskId, packageName)
-        }.distinctBy { it.taskId }
+        }.distinctBy { it.taskId }.toList()
     }
 
     private companion object {

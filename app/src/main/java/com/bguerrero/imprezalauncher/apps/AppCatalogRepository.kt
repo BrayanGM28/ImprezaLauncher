@@ -18,7 +18,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.bguerrero.imprezalauncher.data.LauncherSettings
 import com.bguerrero.imprezalauncher.data.WindowStrategy
-import com.bguerrero.imprezalauncher.windows.WindowLayouts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -127,8 +126,12 @@ class AppCatalogRepository(private val context: Context) {
 
         return try {
             if (useBounds) {
-                val rawRect = Rect(188, 24, 1976, 1176)
-                val adjusted = WindowLayouts.applyOffsets(rawRect, settings)
+                val adjusted = Rect(
+                    188 + settings.windowOffsetLeftPx,
+                    24 + settings.windowOffsetTopPx,
+                    1976 + settings.windowOffsetRightPx,
+                    1176 + settings.windowOffsetBottomPx,
+                )
                 val opts = ActivityOptions.makeBasic()
                     .setLaunchBounds(adjusted)
                     .toBundle()
