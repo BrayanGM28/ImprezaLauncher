@@ -1,0 +1,543 @@
+package com.bguerrero.imprezalauncher.media
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.app.ActivityOptions
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import com.bguerrero.imprezalauncher.core.MediaSourceId
+import com.bguerrero.imprezalauncher.core.MediaUiState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * Repositorio central de control multimedia (§7.4 y §12).
+ * Gestiona MediaSessionManager, selección inteligente de sesión activa,
+ * caché de carátula escalada, interpolación local de progreso y acciones de Radio FM.
+ */
+class MediaRepository(private val context: Context) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val listenerComponent = ComponentName(context, MediaListenerService::class.java)
+    private val sessionManager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+
+    private val _state = MutableStateFlow(MediaUiState())
+    val state: StateFlow<MediaUiState> = _state.asStateFlow()
+
+    private var preferredSource: MediaSourceId = MediaSourceId.YOUTUBE_MUSIC
+    private var xuperPackage: String = "com.netxxus.vip"
+    private var isUiVisible: Boolean = true
+    private var isSessionsListenerRegistered: Boolean = false
+
+    private var activeController: MediaController? = null
+    private var lastArtworkKey: String? = null
+    private var lastArtworkGenId: Int = -1
+    private var cachedArtwork: ImageBitmap? = null
+    private var progressJob: Job? = null
+
+    private var lastShuffleCustomAction: PlaybackState.CustomAction? = null
+    private var lastRepeatCustomAction: PlaybackState.CustomAction? = null
+
+    private var anchorPositionMs: Long = 0L
+    private var anchorElapsedMs: Long = 0L
+    private var playbackSpeed: Float = 1f
+
+    private val sessionsChangedListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
+        handleSessionsChanged(controllers.orEmpty())
+    }
+
+    private val controllerCallback = object : MediaController.Callback() {
+        override fun onPlaybackStateChanged(state: PlaybackState?) {
+            publishFromController(activeController)
+        }
+
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            publishFromController(activeController)
+        }
+
+        override fun onSessionDestroyed() {
+            detachController()
+            refreshSessions()
+        }
+    }
+
+    init {
+        MediaListenerService.onConnectionChanged = {
+            mainHandler.post { refreshSessions() }
+        }
+        scope.launch {
+            MediaListenerService.fmFrequencyText.collect { freq ->
+                if (_state.value.source == MediaSourceId.RADIO_FM && freq != null) {
+                    _state.value = _state.value.copy(title = "Radio FM · $freq")
+                }
+            }
+        }
+    }
+
+    fun updatePreferences(defaultSource: MediaSourceId, xuperPkg: String) {
+        val prevDefault = preferredSource
+        xuperPackage = xuperPkg.ifBlank { "com.netxxus.vip" }
+        if (!_state.value.hasActiveSession && prevDefault != defaultSource) {
+            preferredSource = defaultSource
+            _state.value = _state.value.copy(
+                source = defaultSource,
+                canSeek = defaultSource.supportsSeek,
+            )
+        } else {
+            preferredSource = defaultSource
+        }
+    }
+
+    fun setUiVisible(visible: Boolean) {
+        isUiVisible = visible
+        if (visible) {
+            refreshSessions()
+            restartProgressLoopIfNeeded()
+        } else {
+            progressJob?.cancel()
+            progressJob = null
+        }
+    }
+
+    fun hasNotificationAccess(): Boolean {
+        val enabled = Settings.Secure.getString(
+            context.contentResolver,
+            "enabled_notification_listeners",
+        ) ?: return false
+        return enabled.split(':').any { entry ->
+            val cn = ComponentName.unflattenFromString(entry)
+            cn?.packageName == context.packageName
+        }
+    }
+
+    fun refreshSessions() {
+        val access = hasNotificationAccess()
+        if (!access || sessionManager == null) {
+            unregisterSessionsListener()
+            detachController()
+            _state.value = MediaUiState(
+                source = preferredSource,
+                title = "Sin reproducción activa",
+                artist = if (access) "Abre una app multimedia" else "Concede acceso a notificaciones",
+                hasActiveSession = false,
+                hasNotificationAccess = access,
+                canSeek = preferredSource.supportsSeek,
+            )
+            return
+        }
+
+        try {
+            if (!isSessionsListenerRegistered) {
+                sessionManager.addOnActiveSessionsChangedListener(
+                    sessionsChangedListener,
+                    listenerComponent,
+                    mainHandler,
+                )
+                isSessionsListenerRegistered = true
+            }
+            val sessions = sessionManager.getActiveSessions(listenerComponent)
+            handleSessionsChanged(sessions)
+        } catch (_: SecurityException) {
+            unregisterSessionsListener()
+            detachController()
+            _state.value = _state.value.copy(
+                hasActiveSession = false,
+                hasNotificationAccess = false,
+            )
+        } catch (_: Exception) {
+            // Ignorar fallos transitorios del servicio de medios del sistema
+        }
+    }
+
+    private fun unregisterSessionsListener() {
+        if (isSessionsListenerRegistered && sessionManager != null) {
+            try {
+                sessionManager.removeOnActiveSessionsChangedListener(sessionsChangedListener)
+            } catch (_: Exception) {
+            }
+            isSessionsListenerRegistered = false
+        }
+    }
+
+    private fun handleSessionsChanged(controllers: List<MediaController>) {
+        if (controllers.isEmpty()) {
+            detachController()
+            _state.value = MediaUiState(
+                source = preferredSource,
+                title = if (preferredSource == MediaSourceId.RADIO_FM) "Radio FM" else "Sin reproducción activa",
+                artist = "Toca para abrir ${preferredSource.label}",
+                hasActiveSession = false,
+                hasNotificationAccess = hasNotificationAccess(),
+                canSeek = preferredSource.supportsSeek,
+            )
+            return
+        }
+
+        // Prioridad (§7.4): 1) sesión reproduciendo, 2) fuente preferida, 3) primera activa
+        val preferredPkg = packageForSource(preferredSource)
+        val chosen = controllers.firstOrNull { isControllerPlaying(it) }
+            ?: controllers.firstOrNull { it.packageName == preferredPkg }
+            ?: controllers.first()
+
+        if (activeController?.sessionToken != chosen.sessionToken) {
+            detachController()
+            activeController = chosen
+            try {
+                chosen.registerCallback(controllerCallback, mainHandler)
+            } catch (_: Exception) {
+            }
+        }
+        publishFromController(chosen)
+    }
+
+    private fun detachController() {
+        progressJob?.cancel()
+        progressJob = null
+        activeController?.let { ctrl ->
+            try {
+                ctrl.unregisterCallback(controllerCallback)
+            } catch (_: Exception) {
+            }
+        }
+        activeController = null
+        lastShuffleCustomAction = null
+        lastRepeatCustomAction = null
+    }
+
+    private fun publishFromController(controller: MediaController?) {
+        if (controller == null) return
+        val pkg = controller.packageName
+        val source = sourceForPackage(pkg)
+        val metadata = controller.metadata
+        val pb = controller.playbackState
+
+        val isPlaying = pb?.state == PlaybackState.STATE_PLAYING || pb?.state == PlaybackState.STATE_BUFFERING
+        val durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
+        val actions = pb?.actions ?: 0L
+        val canSeek = source.supportsSeek && durationMs > 0L && (actions and PlaybackState.ACTION_SEEK_TO != 0L)
+
+        // Título y artista (con manejo especial para Radio FM)
+        val rawTitle = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+        val rawArtist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+
+        val fmFreq = MediaListenerService.fmFrequencyText.value
+        val title = when {
+            source == MediaSourceId.RADIO_FM && !fmFreq.isNullOrBlank() -> "Radio FM · $fmFreq"
+            source == MediaSourceId.RADIO_FM && rawTitle.isNullOrBlank() -> "Radio FM"
+            !rawTitle.isNullOrBlank() -> rawTitle
+            else -> source.label
+        }
+        val artist = when {
+            source == MediaSourceId.RADIO_FM && rawArtist.isNullOrBlank() -> "Sintonizador de fábrica"
+            !rawArtist.isNullOrBlank() -> rawArtist
+            else -> ""
+        }
+
+        // Cachear carátula escalada a máx. 280 px (§12), detectando carátulas tardías por generationId
+        val rawArt = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+        val artKey = "$pkg|$title|$artist"
+        val artGenId = rawArt?.generationId ?: -1
+        val artBitmap = when {
+            rawArt != null && (artKey != lastArtworkKey || artGenId != lastArtworkGenId || cachedArtwork == null) -> {
+                val scaled = downscaleArtwork(rawArt, 280).asImageBitmap()
+                lastArtworkKey = artKey
+                lastArtworkGenId = artGenId
+                cachedArtwork = scaled
+                scaled
+            }
+            artKey == lastArtworkKey && cachedArtwork != null -> cachedArtwork
+            else -> {
+                lastArtworkKey = artKey
+                lastArtworkGenId = -1
+                cachedArtwork = null
+                null
+            }
+        }
+
+        // Acciones personalizadas (YouTube Music expone aleatorio/repetición aquí)
+        val customActions = pb?.customActions.orEmpty()
+        lastShuffleCustomAction = customActions.firstOrNull {
+            val key = "${it.action} ${it.name}".lowercase()
+            key.contains("shuffle") || key.contains("aleat")
+        }
+        lastRepeatCustomAction = customActions.firstOrNull {
+            val key = "${it.action} ${it.name}".lowercase()
+            key.contains("repeat") || key.contains("repet")
+        }
+
+        anchorPositionMs = pb?.position?.coerceAtLeast(0L) ?: 0L
+        anchorElapsedMs = pb?.lastPositionUpdateTime?.takeIf { it > 0L } ?: SystemClock.elapsedRealtime()
+        playbackSpeed = pb?.playbackSpeed?.takeIf { it > 0f } ?: 1f
+
+        val computedPosMs = computeCurrentPositionMs(isPlaying, durationMs)
+
+        _state.value = MediaUiState(
+            source = source,
+            title = title,
+            artist = artist,
+            artwork = artBitmap,
+            isPlaying = isPlaying,
+            positionSec = (computedPosMs / 1000L).toInt(),
+            durationSec = (durationMs / 1000L).toInt(),
+            canSeek = canSeek,
+            shuffleOn = _state.value.shuffleOn && lastShuffleCustomAction != null,
+            repeatOn = _state.value.repeatOn && lastRepeatCustomAction != null,
+            hasActiveSession = true,
+            hasNotificationAccess = true,
+            activePackageName = pkg,
+            hasShuffleAction = lastShuffleCustomAction != null,
+            hasRepeatAction = lastRepeatCustomAction != null,
+        )
+
+        restartProgressLoopIfNeeded()
+    }
+
+    private fun computeCurrentPositionMs(isPlaying: Boolean, durationMs: Long): Long {
+        val pos = if (isPlaying) {
+            val elapsed = (SystemClock.elapsedRealtime() - anchorElapsedMs).coerceAtLeast(0L)
+            anchorPositionMs + (elapsed * playbackSpeed).toLong()
+        } else {
+            anchorPositionMs
+        }
+        return if (durationMs > 0L) pos.coerceIn(0L, durationMs) else pos.coerceAtLeast(0L)
+    }
+
+    private fun restartProgressLoopIfNeeded() {
+        progressJob?.cancel()
+        val s = _state.value
+        if (!isUiVisible || !s.isPlaying || !s.canSeek || s.durationSec <= 0) {
+            progressJob = null
+            return
+        }
+        progressJob = scope.launch {
+            while (true) {
+                delay(500L)
+                val cur = _state.value
+                if (!cur.isPlaying || !cur.canSeek || cur.durationSec <= 0) break
+                val durationMs = cur.durationSec * 1000L
+                val posSec = (computeCurrentPositionMs(true, durationMs) / 1000L).toInt()
+                if (posSec != cur.positionSec) {
+                    _state.value = cur.copy(positionSec = posSec)
+                }
+            }
+        }
+    }
+
+    private fun downscaleArtwork(src: Bitmap, maxDim: Int): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w <= maxDim && h <= maxDim) return src
+        val ratio = maxDim.toFloat() / maxOf(w, h).toFloat()
+        val targetW = (w * ratio).toInt().coerceAtLeast(1)
+        val targetH = (h * ratio).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(src, targetW, targetH, true)
+    }
+
+    // --- Controles de transporte ---
+
+    fun playPause() {
+        val ctrl = activeController
+        if (ctrl == null) {
+            launchSourceApp(preferredSource)
+            return
+        }
+        val state = ctrl.playbackState?.state
+        try {
+            if (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING) {
+                ctrl.transportControls.pause()
+            } else {
+                ctrl.transportControls.play()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun skipToPrevious() {
+        try {
+            activeController?.transportControls?.skipToPrevious()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun skipToNext() {
+        try {
+            activeController?.transportControls?.skipToNext()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun seekTo(seconds: Int) {
+        val ctrl = activeController ?: return
+        val ms = seconds.coerceAtLeast(0) * 1000L
+        try {
+            ctrl.transportControls.seekTo(ms)
+            anchorPositionMs = ms
+            anchorElapsedMs = SystemClock.elapsedRealtime()
+            _state.value = _state.value.copy(positionSec = seconds.coerceAtLeast(0))
+        } catch (_: Exception) {
+        }
+    }
+
+    fun toggleShuffle() {
+        val action = lastShuffleCustomAction ?: return
+        try {
+            activeController?.transportControls?.sendCustomAction(action, null)
+            _state.value = _state.value.copy(shuffleOn = !_state.value.shuffleOn)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun toggleRepeat() {
+        val action = lastRepeatCustomAction ?: return
+        try {
+            activeController?.transportControls?.sendCustomAction(action, null)
+            _state.value = _state.value.copy(repeatOn = !_state.value.repeatOn)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun selectSource(source: MediaSourceId): Boolean {
+        preferredSource = source
+        val pkg = packageForSource(source)
+
+        // Si ya existe una sesión activa para esa fuente, conectarse a ella
+        if (hasNotificationAccess() && sessionManager != null) {
+            try {
+                val existing = sessionManager.getActiveSessions(listenerComponent)
+                    .firstOrNull { it.packageName == pkg }
+                if (existing != null) {
+                    handleSessionsChanged(listOf(existing))
+                    return true
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // Si no tiene sesión activa, lanzar su app
+        _state.value = _state.value.copy(
+            source = source,
+            canSeek = source.supportsSeek,
+            title = source.label,
+            artist = "Abriendo…",
+        )
+        return launchSourceApp(source)
+    }
+
+    fun openActiveSourceApp(): Boolean {
+        val ctrl = activeController
+        val sessionActivity = ctrl?.sessionActivity
+        if (sessionActivity != null) {
+            try {
+                sessionActivity.send()
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        return launchSourceApp(_state.value.source)
+    }
+
+    fun launchSourceApp(source: MediaSourceId, bounds: Rect? = null): Boolean {
+        val explicit = componentForSource(source)
+        if (explicit != null) {
+            val intent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                component = explicit
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (tryStart(intent, bounds)) return true
+        }
+        val pkg = packageForSource(source)
+        val fallback = context.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return fallback != null && tryStart(fallback, bounds)
+    }
+
+    fun openNotificationAccessSettings() {
+        tryStart(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    private fun tryStart(intent: Intent, bounds: Rect? = null): Boolean {
+        return try {
+            if (bounds == null) {
+                context.startActivity(intent)
+            } else {
+                val options = ActivityOptions.makeBasic()
+                    .setLaunchBounds(Rect(bounds))
+                    .toBundle()
+                context.startActivity(intent, options)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isControllerPlaying(ctrl: MediaController): Boolean {
+        val st = ctrl.playbackState?.state
+        return st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING
+    }
+
+    fun packageForSource(source: MediaSourceId): String = when (source) {
+        MediaSourceId.YOUTUBE_MUSIC -> "com.google.android.apps.youtube.music"
+        MediaSourceId.YOUTUBE -> "com.google.android.youtube"
+        MediaSourceId.SPOTIFY -> "com.spotify.music"
+        MediaSourceId.RADIO_FM -> MediaListenerService.FM_RADIO_PACKAGE
+        MediaSourceId.XUPER -> xuperPackage
+        MediaSourceId.LOCAL_MUSIC -> "com.qf.musicplayer"
+    }
+
+    private fun componentForSource(source: MediaSourceId): ComponentName? = when (source) {
+        MediaSourceId.YOUTUBE_MUSIC -> ComponentName(
+            "com.google.android.apps.youtube.music",
+            "com.google.android.apps.youtube.music.activities.MusicActivity",
+        )
+        MediaSourceId.YOUTUBE -> ComponentName(
+            "com.google.android.youtube",
+            "com.google.android.youtube.app.honeycomb.Shell\$HomeActivity",
+        )
+        MediaSourceId.RADIO_FM -> ComponentName(
+            MediaListenerService.FM_RADIO_PACKAGE,
+            "com.android.fmradio.FmMainActivity",
+        )
+        MediaSourceId.LOCAL_MUSIC -> ComponentName(
+            "com.qf.musicplayer",
+            "com.qf.musicplayer.ui.MainActivity",
+        )
+        MediaSourceId.SPOTIFY, MediaSourceId.XUPER -> null
+    }
+
+    private fun sourceForPackage(pkg: String): MediaSourceId = when (pkg) {
+        "com.google.android.apps.youtube.music" -> MediaSourceId.YOUTUBE_MUSIC
+        "com.google.android.youtube" -> MediaSourceId.YOUTUBE
+        "com.spotify.music" -> MediaSourceId.SPOTIFY
+        MediaListenerService.FM_RADIO_PACKAGE -> MediaSourceId.RADIO_FM
+        xuperPackage -> MediaSourceId.XUPER
+        "com.qf.musicplayer" -> MediaSourceId.LOCAL_MUSIC
+        else -> preferredSource
+    }
+}

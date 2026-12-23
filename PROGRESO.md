@@ -1,0 +1,60 @@
+# PROGRESO — ImprezaLauncher
+Última actualización: 2026-12-23 14:05 · Chat n.º 3
+
+## Estado general
+Hito actual: M9 — Rendimiento, robustez, respaldo/exportar, QA final y guía de instalación · Hitos terminados: 10/10 en código (listo para subir a GitHub, compilar en GitHub Actions y validar en el radio TS10)
+
+## Hitos
+- [x] M0 Proyecto Gradle, tema/tokens, fuentes (respaldo sans-serif), manifest HOME, `PROGRESO.md`, paquete confirmado `com.bguerrero.imprezalauncher` (estado: hecho en código — pendiente compilar en CI)
+- [x] M1 UI estática de Base (páginas 1 y 2), columna metálica, paneles de vidrio, carro procesado (`car_impreza.png`), diales 270°, reproductor y vista previa Noche/Día (estado: hecho en código — pendiente compilar en CI y validar en TS10)
+- [x] M2 Ajustes: DataStore, menú completo de 13 secciones, saludo y fecha actualizados cada minuto, día/noche automático (horario y amanecer/atardecer NOAA), Pico y placa local y asistente inicial omitible (estado: hecho en código — pendiente compilar en CI y validar en TS10)
+- [x] M3 Medios: `MediaListenerService` (`NotificationListenerService`), `MediaRepository` (`MediaSessionManager`, selección inteligente de sesión, carátula cacheada con `generationId`, interpolación local de progreso, seek, acciones personalizadas de YT Music, Radio FM con extracción de frecuencia por notificación y lanzamiento de fuentes) conectado al reproductor y al botón Radio (estado: hecho en código — pendiente compilar en CI y validar en TS10)
+- [x] M4 OBD: interfaz, demo, integración ELM327 clásico/BLE, selector de variables, alertas con histéresis y atenuado (estado: hecho en código — pendiente validar en TS10)
+- [x] M5 Ventanas: cliente ADB local (`dadb`), Laboratorio de ventanas, modos Base/Multimedia/Mapa (estado: hecho en código — pendiente validar en TS10)
+- [x] M6 Conexiones y Zlink: mini panel, interruptores Wi-Fi/BT, estrategias reversibles de Zlink desactivadas por defecto (estado: hecho en código — pendiente validar en TS10)
+- [x] M7 Mantenimiento: Room (`MaintenanceDatabase`), `MaintenanceRepository` (odómetro total/Trip A/Trip B OBD+GPS, registros con presión de 4 llantas, recordatorios, SOAT/Tecnomecánica), chips en encabezado y aro en botón Inicio (estado: hecho en código — pendiente validar en TS10)
+- [x] M8 Cajón de apps, editor de accesos y políticas de ventana por app: `AppCatalogRepository` (mantiene launchers de fábrica visibles en el cajón, oculta solo este launcher, caché 96 px), `AppDrawerOverlay`, `ShortcutPickerOverlay`, íconos reales en página 2, apps ocultas y política Ventana/Pantalla completa por app (estado: hecho en código — pendiente validar en TS10)
+- [x] M9 Rendimiento, robustez, respaldo/exportar, QA final y guía de instalación: `LauncherForegroundService` (`connectedDevice` + pausa con `SCREEN_OFF`), `BootReceiver`, `RollingLogger` (≤ 2 MB + copiar/limpiar en Diagnóstico), `BackupManager` JSON en Descargas, reglas R8, 4 suites de pruebas unitarias JUnit (`PicoYPlacaTest`, `DayNightScheduleTest`, `MaintenanceAlertsTest`, `ObdCatalogTest`), workflow CI actualizado (`testDebugUnitTest assembleDebug`) y `GUIA_INSTALACION.md` (estado: hecho en código — listo para GitHub Actions)
+
+## Árbol de archivos (estado: completo / parcial / pendiente)
+- `build.gradle`, `settings.gradle`, `gradle.properties`, `.gitignore` — completo
+- `.github/workflows/android.yml` — completo — ejecuta `gradle testDebugUnitTest assembleDebug --stacktrace` y sube `ImprezaLauncher-debug`
+- `app/build.gradle`, `app/proguard-rules.pro` — completo — `com.bguerrero.imprezalauncher`, Compose, DataStore, Room+KSP, Dadb, JUnit 4 y reglas R8
+- `app/src/main/AndroidManifest.xml` — completo — permisos Android 10, `MAIN`+`HOME`+`DEFAULT`+`LAUNCHER`, `MediaListenerService`, `LauncherForegroundService` (`connectedDevice`), `BootReceiver`
+- `app/src/main/res/drawable-nodpi/car_impreza.png`, `values/{colors,strings,styles}.xml` — completo
+- `app/src/main/java/com/bguerrero/imprezalauncher/`:
+  - `ImprezaApp.kt`, `MainActivity.kt` — completo
+  - `adb/LocalAdbClient.kt` — completo (pendiente validar en TS10)
+  - `apps/AppCatalogRepository.kt` — completo (mantiene launchers de fábrica accesibles en el cajón)
+  - `connectivity/ConnectivityRepository.kt` — completo (pendiente validar en TS10)
+  - `core/{LauncherState,DayNightSchedule,PicoYPlaca,RollingLogger}.kt` — completo
+  - `data/{LauncherPreferences,BackupManager}.kt` — completo
+  - `maintenance/{MaintenanceDatabase,MaintenanceRepository}.kt` — completo
+  - `media/{MediaListenerService,MediaRepository}.kt` — completo
+  - `obd/{ObdDataSource,ObdTransport,ClassicTransport,BleTransport,DemoTransport,Elm327,ObdCatalog,ObdRepository}.kt` — completo
+  - `system/{LauncherForegroundService,BootReceiver}.kt` — completo
+  - `ui/theme/{Tokens,Theme}.kt`, `ui/icons/LauncherIcons.kt` — completo
+  - `ui/components/{StarfieldBackground,GlassPanel,LeftRail,GaugeDial,CarStatusView,MediaPlayerPanel,TopVehiclePanel,GaugePickerOverlay,M6Dialogs,AppDrawerOverlay}.kt` — completo
+  - `ui/screens/{MainLauncherScreen,SettingsScreen,OnboardingOverlay}.kt` — completo
+  - `windows/WindowController.kt` — completo (pendiente validar en TS10)
+- `app/src/test/java/com/bguerrero/imprezalauncher/` — completo — `core/{PicoYPlacaTest,DayNightScheduleTest}.kt`, `maintenance/MaintenanceAlertsTest.kt`, `obd/ObdCatalogTest.kt`
+- `GUIA_INSTALACION.md` — completo — pasos para GitHub, `adb install` y calibración en TS10
+- `PROGRESO.md` — completo — este registro
+
+## Decisiones tomadas (con motivo)
+- **Launchers de fábrica visibles en cajón (M8/M9):** por instrucción de Brayan, `ImprezaLauncher` queda como `HOME` principal pero los launchers de fábrica (`com.android.launcher.*`) permanecen visibles en el cajón de **Apps** para poder cambiar/abrirlos cuando se requiera.
+- **Servicio en primer plano + `SCREEN_OFF`:** `LauncherForegroundService` (`connectedDevice`) mantiene el proceso estable y pausa OBD/medios al apagar la pantalla.
+- **Respaldo JSON en Descargas:** `BackupManager` exporta/importa un único JSON con `LauncherSettings` + odómetros + eventos + recordatorios + documentos en `Environment.DIRECTORY_DOWNLOADS`.
+
+## Suposiciones por validar en el radio (cuando instales el APK de GitHub Actions)
+- `targetSdk 28` con `minSdk 29`: compilación en CI e instalación en el TS10.
+- Frecuencia de Radio FM (`com.android.fmradio.ext`) vía `NotificationListenerService`.
+- Puerto ADB local (`5555` o `9876`), Dadb 1.2.9, `am task resize` y calibración de bordes freeform.
+- Estrategia más efectiva para evitar inicio automático de Zlink al conectar Bluetooth.
+- Precisión del respaldo GPS para odómetro y lanzamiento de apps con `LaunchBounds`.
+
+## Resultados de pruebas en el radio (pegados por Brayan)
+(Pendiente de compilar en GitHub Actions e instalar en el TS10 siguiendo `GUIA_INSTALACION.md`.)
+
+## Próximo paso exacto (UNA acción concreta)
+Subir el repositorio a GitHub (`git add . && git commit ... && git push -u origin main`), esperar que **GitHub Actions** ejecute `testDebugUnitTest assembleDebug`, descargar `app-debug.apk` e instalarlo en el TS10 siguiendo `GUIA_INSTALACION.md`.

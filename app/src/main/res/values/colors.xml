@@ -1,6 +1,8 @@
 <resources>
-    <color name="background">#101820</color>
-    <color name="text_primary">#FFFFFF</color>
-    <color name="text_secondary">#CFD8DC</color>
-    <color name="accent">#4FC3F7</color>
+    <color name="bg_night_top">#FF04091A</color>
+    <color name="bg_night_bottom">#FF0A1730</color>
+    <color name="bg_day_top">#FF0B1D3A</color>
+    <color name="bg_day_bottom">#FF16335F</color>
+    <color name="accent">#FF4AA3FF</color>
+    <color name="text_primary">#FFEAF1FB</color>
 </resources>

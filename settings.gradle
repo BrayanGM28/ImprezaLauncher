@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = 'LauncherCarro'
+rootProject.name = 'ImprezaLauncher'
 include ':app'
