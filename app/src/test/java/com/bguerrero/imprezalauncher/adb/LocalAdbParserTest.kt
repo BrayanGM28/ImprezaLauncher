@@ -32,5 +32,7 @@ class LocalAdbParserTest {
             "com.waze",
             LocalAdbClient.packageRegex.find(headers[1].value)?.groupValues?.get(1),
         )
+        val stackId = LocalAdbClient.stackIdRegex.find("Stack id=12 windowingMode=5 bounds=[184,134][1350,847]")?.groupValues?.get(1)
+        assertEquals("12", stackId)
     }
 }

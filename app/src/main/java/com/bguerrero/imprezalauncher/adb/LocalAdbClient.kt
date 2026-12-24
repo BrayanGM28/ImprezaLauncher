@@ -32,36 +32,36 @@ class LocalAdbClient(context: Context) {
     private val privateKeyFile = File(keyDirectory, "adbkey")
     private val publicKeyFile = File(keyDirectory, "adbkey.pub")
 
-    suspend fun testConnection(port: Int): String = withDevice(port) { device ->
+    suspend fun testConnection(port: Int): Int = withDevice(port) { device, actualPort ->
         val result = runShell(device, "echo IMPREZA_ADB_OK")
         if (result.trim() != "IMPREZA_ADB_OK") {
             throw IOException("El dispositivo no devolvió la respuesta esperada")
         }
-        result.trim()
+        actualPort
     }
 
-    suspend fun listTasks(port: Int, log: (String) -> Unit = {}): List<AdbTaskInfo> = withDevice(port) { device ->
+    suspend fun listTasks(port: Int, log: (String) -> Unit = {}): List<AdbTaskInfo> = withDevice(port) { device, _ ->
         queryTasks(device, log)
     }
 
-    suspend fun resizeTask(port: Int, taskId: Int, bounds: Rect): String = withDevice(port) { device ->
-        resizeTask(device, taskId, bounds)
+    suspend fun resizeTask(port: Int, taskId: Int, bounds: Rect): String = withDevice(port) { device, _ ->
+        resizeTask(device, taskId, bounds, freeformStackId = findFreeformStackId(device))
     }
 
-    suspend fun setWifiEnabled(port: Int, enabled: Boolean): String = withDevice(port) { device ->
+    suspend fun setWifiEnabled(port: Int, enabled: Boolean): String = withDevice(port) { device, _ ->
         runCheckedShell(device, "svc wifi ${if (enabled) "enable" else "disable"}")
     }
 
-    suspend fun setBluetoothEnabled(port: Int, enabled: Boolean): String = withDevice(port) { device ->
+    suspend fun setBluetoothEnabled(port: Int, enabled: Boolean): String = withDevice(port) { device, _ ->
         runCheckedShell(device, "svc bluetooth ${if (enabled) "enable" else "disable"}")
     }
 
-    suspend fun setZlinkOverlayBlocked(port: Int, blocked: Boolean): String = withDevice(port) { device ->
+    suspend fun setZlinkOverlayBlocked(port: Int, blocked: Boolean): String = withDevice(port) { device, _ ->
         val mode = if (blocked) "deny" else "allow"
         runCheckedShell(device, "appops set $ZLINK_PACKAGE SYSTEM_ALERT_WINDOW $mode")
     }
 
-    suspend fun forceStopZlink(port: Int): String = withDevice(port) { device ->
+    suspend fun forceStopZlink(port: Int): String = withDevice(port) { device, _ ->
         runCheckedShell(device, "am force-stop $ZLINK_PACKAGE")
     }
 
@@ -70,7 +70,7 @@ class LocalAdbClient(context: Context) {
         targets: List<AdbResizeTarget>,
         componentResolver: (String) -> String? = { null },
         log: (String) -> Unit = {},
-    ): AdbWindowBatchResult = withDevice(port) { device ->
+    ): AdbWindowBatchResult = withDevice(port) { device, _ ->
         // Paso 1: iniciar cada app en ventana freeform (--windowingMode 5)
         for (target in targets) {
             val comp = componentResolver(target.packageName)
@@ -89,10 +89,13 @@ class LocalAdbClient(context: Context) {
 
         // Esperar hasta que todas las apps objetivo registren su TaskId en Android 10 (máx ~1.6 s)
         var tasks: List<AdbTaskInfo> = emptyList()
+        var freeformStackId: Int? = null
         val delays = listOf(450L, 500L, 650L)
         for ((attempt, waitMs) in delays.withIndex()) {
             Thread.sleep(waitMs)
-            tasks = queryTasks(device, if (attempt == delays.lastIndex) log else { _ -> })
+            val stackOut = runCatching { runShell(device, "am stack list") }.getOrDefault("")
+            freeformStackId = freeformStackId ?: parseFreeformStackId(stackOut)
+            tasks = queryTasks(device, if (attempt == delays.lastIndex) log else { _ -> }, stackOut)
             val allFound = targets.all { target ->
                 tasks.any { it.packageName == target.packageName }
             }
@@ -107,7 +110,7 @@ class LocalAdbClient(context: Context) {
                 "${target.packageName}: tarea no encontrada"
             } else {
                 try {
-                    val resizeOut = resizeTask(device, task.taskId, target.bounds)
+                    val resizeOut = resizeTask(device, task.taskId, target.bounds, freeformStackId, log)
                     successfulResizes++
                     log("resize #${task.taskId} (${target.packageName}) -> ${target.bounds}: $resizeOut")
                     "${target.packageName} (#${task.taskId}): límites aplicados"
@@ -120,8 +123,17 @@ class LocalAdbClient(context: Context) {
         AdbWindowBatchResult(tasks, messages, successfulResizes)
     }
 
-    private fun queryTasks(device: Dadb, log: (String) -> Unit): List<AdbTaskInfo> {
-        val stackOut = try {
+    private fun findFreeformStackId(device: Dadb): Int? {
+        val stackOut = runCatching { runShell(device, "am stack list") }.getOrDefault("")
+        return parseFreeformStackId(stackOut)
+    }
+
+    private fun queryTasks(
+        device: Dadb,
+        log: (String) -> Unit,
+        preloadedStackOut: String? = null,
+    ): List<AdbTaskInfo> {
+        val stackOut = preloadedStackOut ?: try {
             runShell(device, "am stack list")
         } catch (e: IOException) {
             log("am stack list ERR: ${e.message}")
@@ -148,26 +160,34 @@ class LocalAdbClient(context: Context) {
         return parsed
     }
 
-    private suspend fun <T> withDevice(port: Int, action: (Dadb) -> T): T =
+    private suspend fun <T> withDevice(port: Int, action: (Dadb, Int) -> T): T =
         withContext(Dispatchers.IO) {
             require(port in 1..65535) { "Puerto ADB fuera de rango" }
             val keyPair = loadOrCreateKeyPair()
-            val portsToTry = listOf(port, if (port == 5555) 9876 else 5555).distinct()
-            var lastError: IOException? = null
+            val portsToTry = listOf(port, if (port == 9876) 5555 else 9876).distinct()
+            var connectedDevice: Dadb? = null
+            var connectedPort = port
+            var lastConnectError: IOException? = null
             for (candidatePort in portsToTry) {
                 try {
-                    return@withContext Dadb.create(
+                    connectedDevice = Dadb.create(
                         "127.0.0.1",
                         candidatePort,
                         keyPair = keyPair,
                         connectTimeout = 2_500,
                         socketTimeout = 5_000,
-                    ).use(action)
+                    )
+                    connectedPort = candidatePort
+                    break
                 } catch (error: IOException) {
-                    lastError = error
+                    lastConnectError = error
                 }
             }
-            throw (lastError ?: IOException("No se pudo conectar por ADB local en los puertos 5555/9876"))
+            val device = connectedDevice
+                ?: throw (lastConnectError ?: IOException("No se pudo conectar por ADB local en los puertos 9876/5555"))
+            device.use { live ->
+                action(live, connectedPort)
+            }
         }
 
     @Synchronized
@@ -203,19 +223,61 @@ class LocalAdbClient(context: Context) {
         return output.ifBlank { "Comando aplicado" }
     }
 
-    private fun resizeTask(device: Dadb, taskId: Int, bounds: Rect): String {
+    private fun resizeTask(
+        device: Dadb,
+        taskId: Int,
+        bounds: Rect,
+        freeformStackId: Int? = null,
+        log: (String) -> Unit = {},
+    ): String {
         require(taskId > 0) { "ID de tarea inválido" }
         require(bounds.left >= 0 && bounds.top >= 0) { "Los límites no pueden ser negativos" }
         require(bounds.right > bounds.left && bounds.bottom > bounds.top) {
             "El rectángulo de la ventana no es válido"
         }
 
-        val boundsArgument = "${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}"
-        val output = runShell(device, "am task resize $taskId $boundsArgument")
-        if (output.contains("Error:", ignoreCase = true)) {
-            throw IOException(output.trim())
+        // En Android 10 (ActivityManagerShellCommand.getBounds), `am task resize` recibe 4 enteros separados por espacio
+        val boundsArgs = "${bounds.left} ${bounds.top} ${bounds.right} ${bounds.bottom}"
+        val cmd = "am task resize $taskId $boundsArgs"
+        return try {
+            val output = runShell(device, cmd)
+            if (output.contains("Error:", ignoreCase = true) ||
+                output.contains("Exception", ignoreCase = true)
+            ) {
+                throw IOException(output.trim())
+            }
+            output.trim().ifBlank { "Redimensionada a $boundsArgs" }
+        } catch (firstErr: IOException) {
+            // Plan B: habilitar redimensionado de la tarea o moverla al stack freeform existente
+            log("resize retry for #$taskId (${firstErr.message?.take(120)})")
+            runCatching { runShell(device, "am task resizeable $taskId 3") }
+            if (freeformStackId != null && freeformStackId > 0) {
+                runCatching {
+                    val mv = runShell(device, "am stack move-task $taskId $freeformStackId true")
+                    log("move-task #$taskId -> stack $freeformStackId: ${mv.trim()}")
+                }
+            }
+            val retryOut = runShell(device, cmd)
+            if (retryOut.contains("Error:", ignoreCase = true) ||
+                retryOut.contains("Exception", ignoreCase = true)
+            ) {
+                throw IOException(retryOut.trim())
+            }
+            retryOut.trim().ifBlank { "Redimensionada a $boundsArgs" }
         }
-        return output.trim().ifBlank { "Redimensionada a $boundsArgument" }
+    }
+
+    internal fun parseFreeformStackId(stackOutput: String): Int? {
+        for (line in stackOutput.lines()) {
+            if (!line.contains("Stack id=", ignoreCase = true)) continue
+            if (line.contains("freeform", ignoreCase = true) ||
+                line.contains("windowingMode=5", ignoreCase = true)
+            ) {
+                val id = stackIdRegex.find(line)?.groups?.get(1)?.value?.toIntOrNull()
+                if (id != null) return id
+            }
+        }
+        return null
     }
 
     internal fun parseTasks(output: String): List<AdbTaskInfo> {
@@ -252,6 +314,7 @@ class LocalAdbClient(context: Context) {
 
     internal companion object {
         const val ZLINK_PACKAGE = "com.zjinnova.zlink"
+        val stackIdRegex = Regex("""\bStack id=(\d+)""")
         val stackTaskRegex = Regex("""\btaskId=(\d+):\s*([A-Za-z0-9._]+)(?:/[^\s]*)?""")
         val taskHeaderRegex = Regex("""Task(?:Record)?\{[^\}]*#(\d+)[^\}]*\}""")
         val packageRegex = Regex("""\bA=(?:\d+:)?([A-Za-z0-9._]+)""")

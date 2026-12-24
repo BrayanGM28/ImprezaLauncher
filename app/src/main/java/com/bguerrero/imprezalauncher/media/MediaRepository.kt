@@ -207,6 +207,8 @@ class MediaRepository(
         return String.format(Locale.US, "%.1f MHz", mhz)
     }
 
+    private var lastLoggedSystemRadio: String? = null
+
     private fun readSystemRadioFallback(): String? {
         val keys = listOf("fm_freq", "radio_freq", "qf_radio_freq", "current_radio_freq")
         for (k in keys) {
@@ -214,7 +216,32 @@ class MediaRepository(
             val parsed = parseFmFrequencyValue(valStr)
             if (parsed != null) return parsed
         }
-        return null
+        val uris = listOf(Settings.System.CONTENT_URI, Settings.Global.CONTENT_URI)
+        val foundPairs = mutableListOf<String>()
+        var parsedFreq: String? = null
+        for (uri in uris) {
+            runCatching {
+                context.contentResolver.query(uri, arrayOf("name", "value"), null, null, null)?.use { c ->
+                    while (c.moveToNext()) {
+                        val name = c.getString(0).orEmpty()
+                        val value = c.getString(1).orEmpty()
+                        val lower = name.lowercase(Locale.US)
+                        if (lower.contains("radio") || lower.contains("fm_") || lower.startsWith("fm")) {
+                            foundPairs += "$name=$value"
+                            if (parsedFreq == null) {
+                                parsedFreq = parseFmFrequencyValue(value)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val summary = foundPairs.take(10).joinToString(", ")
+        if (summary.isNotBlank() && summary != lastLoggedSystemRadio) {
+            lastLoggedSystemRadio = summary
+            logger?.log("RADIO", "Settings radio keys: $summary")
+        }
+        return parsedFreq
     }
 
     private fun publishFmOverride() {

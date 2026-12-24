@@ -96,8 +96,8 @@ class DefaultWindowController(
     override suspend fun testAdbConnection(port: Int): WindowOperationResult {
         _labState.value = _labState.value.copy(isBusy = true, message = "Probando ADB local…")
         return try {
-            adbClient.testConnection(port)
-            val message = "ADB autorizado en 127.0.0.1:$port"
+            val actualPort = adbClient.testConnection(port)
+            val message = "ADB autorizado en 127.0.0.1:$actualPort"
             logWin(message)
             _labState.value = _labState.value.copy(
                 isBusy = false,

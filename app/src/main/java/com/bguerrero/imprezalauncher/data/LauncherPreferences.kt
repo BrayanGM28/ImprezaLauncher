@@ -168,7 +168,7 @@ data class LauncherSettings(
     val connectivityStrategy: ConnectivityStrategy = ConnectivityStrategy.PUBLIC_API,
     val zlinkBlockStrategy: ZlinkBlockStrategy = ZlinkBlockStrategy.NONE,
     val zlinkAutoStartProtectionEnabled: Boolean = false,
-    val adbLocalPort: Int = 5555,
+    val adbLocalPort: Int = 9876,
 
     // 10. Ventanas
     val windowStrategy: WindowStrategy = WindowStrategy.LOCAL_ADB,

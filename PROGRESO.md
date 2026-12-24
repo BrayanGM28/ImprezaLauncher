@@ -85,6 +85,15 @@ Hito actual: M9 — Rendimiento, robustez, respaldo/exportar, QA final y guía d
     5. **Radio FM TS10**: ampliada lectura mediante `RemoteViews`, extras completos de notificaciones, receptores broadcast QF/TS10/AOSP y respaldo `Settings.System`.
     6. **Ajustes, carátula y Mantenimiento**: Ajustes ya no transparenta la pantalla Base debajo; carátula más grande ajustando espaciado de la barra; Mantenimiento rediseñado en 3 pestañas permitiendo editar intervalo (km/meses/días), fecha y kilometraje.
     7. **Actualizaciones sin perder datos y diagnóstico `.log`**: keystore persistente configurado en GitHub Secrets (`ANDROID_KEYSTORE_*`) para actualizar futuros APKs encima; respaldo automático en `Downloads/ImprezaLauncher_autobackup.json` con restauración en primer arranque; botón **Exportar archivo .log a Descargas** en Diagnóstico.
+- **Prueba 5 en carro real (build-9 / v0.4.0, 2026-12-24):**
+  - El nuevo sistema `.log` capturó con exactitud dos bugs clave en TS10 K706:
+    1. En TS10 (`9876`) las 8 tareas sí se detectaron, pero `am task resize` falló con `NumberFormatException` en `ActivityManagerShellCommand.getBounds` porque Android 10 en esta firmware espera **espacios** (`am task resize <id> L T R B`), no comas (`L,T,R,B`). Además `withDevice` capturaba excepciones del shell y reintentaba en `5555` (`ECONNREFUSED`), ocultando el error real.
+    2. Abrir el teclado virtual encogió toda la raíz (`LeftRail` + `SettingsScreen`) porque `Modifier.safeDrawingPadding()` incluía `WindowInsets.ime`.
+  - Correcciones aplicadas en **v0.4.1 (`build-10`)**:
+    1. **`am task resize` con espacios y puerto `9876` por defecto**: `LocalAdbClient` usa `am task resize $taskId L T R B` con respaldo `am task resizeable` + `am stack move-task`; separa conexión ADB de ejecución shell para no caer falsamente a `5555`; `adbLocalPort = 9876` por defecto.
+    2. **Sin aplastamiento por teclado**: cambiado `.safeDrawingPadding()` a `.systemBarsPadding()` en `MainLauncherScreen.kt`.
+    3. **Ajustes de pantalla (`CarSettings`) y música completa**: botón **Ajustes** abre primero `com.qf.carsettings` / ajustes de pantalla antes del menú Android; botón de abrir/expandir música en el reproductor abre la app activa a pantalla completa (`openActiveSourceApp`) y el toque largo abre **Multimedia + Maps**.
+    4. **Diagnóstico FM**: escaneo de claves `radio`/`fm` en `Settings.System` y `Settings.Global` registrado en `.log`.
 
 ## Próximo paso exacto (UNA acción concreta)
-Compilar `v0.4.0` en GitHub Actions, verificar firma persistente y validar los 12 ajustes en el TS10.
+Compilar `v0.4.1` en GitHub Actions y validar `build-10` (ventanas Base/Multimedia, teclado, Ajustes de pantalla y música completa) en el TS10.

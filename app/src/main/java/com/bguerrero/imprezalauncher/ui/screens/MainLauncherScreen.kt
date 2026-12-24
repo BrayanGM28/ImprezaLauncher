@@ -23,7 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.rememberPagerState
@@ -406,7 +406,7 @@ fun MainLauncherScreen(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .safeDrawingPadding()
+                    .systemBarsPadding()
                     .padding(ImprezaDimens.screenGap),
                 horizontalArrangement = Arrangement.spacedBy(ImprezaDimens.screenGap),
             ) {
@@ -477,10 +477,28 @@ fun MainLauncherScreen(
                     },
                     onRadioLongClick = { showRadioMenu = true },
                     onSettingsClick = {
-                        if (!openSystemActivity(context, Intent(Settings.ACTION_SETTINGS))) {
-                            if (!appCatalogRepository.launchApp("com.android.settings", settings)) {
-                                statusToast = "No se pudieron abrir los ajustes del sistema"
-                            }
+                        val carSettingsMatch = installedApps.firstOrNull { app ->
+                            val pkg = app.packageName.lowercase()
+                            val lbl = app.label.lowercase()
+                            pkg == "com.qf.carsettings" ||
+                                pkg.contains("carsetting") ||
+                                pkg.contains("qf.setting") ||
+                                lbl.contains("ajustes del carro") ||
+                                lbl.contains("car settings") ||
+                                lbl.contains("configuración del coche")
+                        }
+                        val opened = openComponent(
+                            context,
+                            "com.qf.carsettings",
+                            "com.qf.carsettings.activity.CarSettingsActivity",
+                        ) ||
+                            (carSettingsMatch != null && appCatalogRepository.launchApp(carSettingsMatch.packageName, settings)) ||
+                            appCatalogRepository.launchApp("com.qf.carsettings", settings) ||
+                            openSystemActivity(context, Intent(Settings.ACTION_DISPLAY_SETTINGS)) ||
+                            openSystemActivity(context, Intent(Settings.ACTION_SETTINGS))
+                        logger.log("SETTINGS", "Ajustes tap opened=$opened match=${carSettingsMatch?.packageName}")
+                        if (!opened) {
+                            statusToast = "No se pudieron abrir los ajustes de pantalla"
                         }
                     },
                     onSettingsLongClick = { showSystemSettingsMenu = true },
@@ -689,12 +707,14 @@ fun MainLauncherScreen(
                                             onToggleShuffle = { mediaRepository.toggleShuffle() },
                                             onToggleRepeat = { mediaRepository.toggleRepeat() },
                                             onExpand = {
+                                                if (!mediaRepository.openActiveSourceApp()) {
+                                                    statusToast = "App no instalada: ${mediaState.source.label}"
+                                                }
+                                            },
+                                            onExpandLongClick = {
                                                 currentMode = ScreenMode.MULTIMEDIA
                                                 modeChangeCounter++
                                                 triggerApplyMode(ScreenMode.MULTIMEDIA)
-                                            },
-                                            onExpandLongClick = {
-                                                mediaRepository.openActiveSourceApp()
                                             },
                                             onOpenSourceApp = {
                                                 if (!mediaRepository.launchSourceApp(mediaState.source)) {
