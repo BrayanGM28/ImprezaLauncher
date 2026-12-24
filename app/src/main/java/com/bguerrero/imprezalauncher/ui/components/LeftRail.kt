@@ -47,23 +47,27 @@ import com.bguerrero.imprezalauncher.ui.theme.ImprezaThemeTokens
 import com.bguerrero.imprezalauncher.ui.theme.ImprezaTypography
 
 /**
- * Columna izquierda fija siempre visible en los tres modos (§7.1).
- * 3 botones arriba, Apps grande al centro y 3 botones abajo.
+ * Columna izquierda fija siempre visible (§7.1, ajustada para TS10):
+ * Arriba: Modo (Base / Multim.), Wi-Fi, Bluetooth; Apps grande al centro;
+ * Abajo: Zlink, Radio y Ajustes del sistema.
  * Botones metalizados sin borde blanco; el color solo comunica estado.
  */
 @Composable
 fun LeftRail(
     currentMode: ScreenMode,
     isHomePageOneVisible: Boolean,
-    isConnectionsActive: Boolean,
+    isWifiConnected: Boolean,
+    isWifiEnabled: Boolean,
+    isBluetoothConnected: Boolean,
+    isBluetoothEnabled: Boolean,
     activeAlert: CarAlertState?,
     isSettingsOpen: Boolean,
-    onHomeClick: () -> Unit,
-    onHomeLongClick: () -> Unit,
     onModeClick: () -> Unit,
     onModeLongClick: () -> Unit,
-    onConnectionsClick: () -> Unit,
-    onConnectionsLongClick: () -> Unit,
+    onWifiClick: () -> Unit,
+    onWifiLongClick: () -> Unit,
+    onBluetoothClick: () -> Unit,
+    onBluetoothLongClick: () -> Unit,
     onAppsClick: () -> Unit,
     onZlinkClick: () -> Unit,
     onZlinkLongClick: () -> Unit,
@@ -74,17 +78,17 @@ fun LeftRail(
     modifier: Modifier = Modifier,
 ) {
     val colors = ImprezaThemeTokens.colors
-    // Insignia de alerta en Inicio cuando hay alerta y no estamos viendo Base página 1 (§7.1)
-    val showHomeAlert = activeAlert != null && !isHomePageOneVisible
-    val homeAlertColor = when (activeAlert?.severity) {
+    // Insignia de alerta en el botón superior cuando hay alerta y no estamos viendo Base página 1 (§7.1)
+    val showModeAlert = activeAlert != null && !isHomePageOneVisible
+    val modeAlertColor = when (activeAlert?.severity) {
         AlertSeverity.CRITICAL -> colors.crit
         AlertSeverity.WARNING -> colors.warn
         else -> null
     }
-    val homeLabel = if (showHomeAlert) {
+    val modeLabel = if (showModeAlert) {
         activeAlert!!.shortBadge
     } else {
-        stringResource(R.string.rail_home)
+        currentMode.railLabel
     }
 
     GlassPanel(
@@ -102,20 +106,10 @@ fun LeftRail(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             MetallicRailButton(
-                icon = LauncherIcons.Home,
-                label = homeLabel,
-                isActive = isHomePageOneVisible && !isSettingsOpen,
-                alertRingColor = if (showHomeAlert) homeAlertColor else null,
-                onClick = onHomeClick,
-                onLongClick = onHomeLongClick,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-            )
-            MetallicRailButton(
                 icon = LauncherIcons.ModeGrid,
-                label = currentMode.railLabel,
+                label = modeLabel,
                 isActive = currentMode != ScreenMode.BASE && !isSettingsOpen,
+                alertRingColor = if (showModeAlert) modeAlertColor else null,
                 onClick = onModeClick,
                 onLongClick = onModeLongClick,
                 modifier = Modifier
@@ -123,11 +117,29 @@ fun LeftRail(
                     .weight(1f),
             )
             MetallicRailButton(
-                icon = LauncherIcons.Connections,
-                label = stringResource(R.string.rail_connections),
-                statusDotColor = if (isConnectionsActive) colors.ok else null,
-                onClick = onConnectionsClick,
-                onLongClick = onConnectionsLongClick,
+                icon = LauncherIcons.Wifi,
+                label = stringResource(R.string.rail_wifi),
+                statusDotColor = when {
+                    isWifiConnected -> colors.ok
+                    isWifiEnabled -> colors.accent
+                    else -> null
+                },
+                onClick = onWifiClick,
+                onLongClick = onWifiLongClick,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            )
+            MetallicRailButton(
+                icon = LauncherIcons.Bluetooth,
+                label = stringResource(R.string.rail_bluetooth),
+                statusDotColor = when {
+                    isBluetoothConnected -> colors.ok
+                    isBluetoothEnabled -> colors.accent
+                    else -> null
+                },
+                onClick = onBluetoothClick,
+                onLongClick = onBluetoothLongClick,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),

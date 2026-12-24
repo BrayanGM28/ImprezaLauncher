@@ -15,14 +15,18 @@ class ObdCatalogTest {
     }
 
     @Test
-    fun estimatesReasonablePowerAtPeakLoad() {
-        val hp = ObdCatalog.estimatePowerHp(
+    fun estimatesReasonablePowerAndTorqueAtPeakLoad() {
+        val pair = ObdCatalog.estimatePowerAndTorque(
             loadPct = 100.0,
             rpm = 6200.0,
             mafGps = null,
             maxPowerHp = 148,
+            maxPowerRpm = 6200,
+            maxTorqueNm = 196,
+            maxTorqueRpm = 4200,
         )
-        assertNotNull(hp)
-        assertTrue(hp!! in 140.0..150.0)
+        assertNotNull(pair)
+        assertTrue(pair!!.second in 140.0..150.0)
+        assertTrue(pair.first in 160.0..176.0)
     }
 }

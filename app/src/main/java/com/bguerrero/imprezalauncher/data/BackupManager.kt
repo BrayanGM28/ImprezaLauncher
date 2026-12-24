@@ -43,73 +43,12 @@ class BackupManager(
 
     suspend fun exportToDownloads(): BackupResult = withContext(Dispatchers.IO) {
         try {
-            val settings = preferencesRepository.settings.first()
-            val maint = maintenanceRepository.state.first()
-
-            val root = JSONObject()
-            root.put("version", 1)
-            root.put("exportedAtMs", System.currentTimeMillis())
-            root.put("settings", JSONObject(settings.toJsonString()))
-
-            val odo = JSONObject().apply {
-                put("totalKm", maint.odometer.totalKm)
-                put("tripAKm", maint.odometer.tripAKm)
-                put("tripBKm", maint.odometer.tripBKm)
-                put("updatedAtMs", maint.odometer.updatedAtMs)
-            }
-            root.put("odometer", odo)
-
-            val eventsArr = JSONArray()
-            for (ev in maint.events) {
-                eventsArr.put(
-                    JSONObject().apply {
-                        put("typeName", ev.typeName)
-                        put("title", ev.title)
-                        put("dateEpochMs", ev.dateEpochMs)
-                        put("odometerKm", ev.odometerKm)
-                        put("notes", ev.notes)
-                        if (ev.cost != null) put("cost", ev.cost)
-                        if (ev.tireFlPsi != null) put("tireFlPsi", ev.tireFlPsi.toDouble())
-                        if (ev.tireFrPsi != null) put("tireFrPsi", ev.tireFrPsi.toDouble())
-                        if (ev.tireRlPsi != null) put("tireRlPsi", ev.tireRlPsi.toDouble())
-                        if (ev.tireRrPsi != null) put("tireRrPsi", ev.tireRrPsi.toDouble())
-                    },
-                )
-            }
-            root.put("events", eventsArr)
-
-            val remArr = JSONArray()
-            for (r in maint.reminders) {
-                remArr.put(
-                    JSONObject().apply {
-                        put("typeName", r.typeName)
-                        put("label", r.label)
-                        if (r.intervalKm != null) put("intervalKm", r.intervalKm)
-                        if (r.intervalMonths != null) put("intervalMonths", r.intervalMonths)
-                        if (r.intervalDays != null) put("intervalDays", r.intervalDays)
-                        put("lastDoneKm", r.lastDoneKm)
-                        put("lastDoneEpochMs", r.lastDoneEpochMs)
-                        put("enabled", r.enabled)
-                    },
-                )
-            }
-            root.put("reminders", remArr)
-
-            val docsArr = JSONArray()
-            for (d in maint.documents) {
-                docsArr.put(
-                    JSONObject().apply {
-                        put("docType", d.docType)
-                        put("label", d.label)
-                        if (d.expiryEpochMs != null) put("expiryEpochMs", d.expiryEpochMs)
-                    },
-                )
-            }
-            root.put("documents", docsArr)
-
+            val payload = buildBackupJson()
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val outFile = File(downloadsDir(), "ImprezaLauncher_backup_$stamp.json")
-            outFile.writeText(root.toString(2), Charsets.UTF_8)
+            outFile.writeText(payload, Charsets.UTF_8)
+            // Mantener también sincronizado el respaldo automático
+            runCatching { File(downloadsDir(), AUTO_BACKUP_FILE_NAME).writeText(payload, Charsets.UTF_8) }
             logger.log("BACKUP", "Exportado: ${outFile.name}")
             BackupResult(true, "Respaldo guardado en Descargas/${outFile.name}")
         } catch (e: Exception) {
@@ -118,12 +57,98 @@ class BackupManager(
         }
     }
 
+    suspend fun exportAutoBackupQuiet(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val payload = buildBackupJson()
+            File(downloadsDir(), AUTO_BACKUP_FILE_NAME).writeText(payload, Charsets.UTF_8)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    suspend fun findLatestBackupNameInDownloads(): String? = withContext(Dispatchers.IO) {
+        findLatestBackupFile()?.name
+    }
+
+    private fun findLatestBackupFile(): File? {
+        val dir = runCatching { downloadsDir() }.getOrNull() ?: return null
+        return dir.listFiles { _, name ->
+            (name.startsWith("ImprezaLauncher_backup_") || name == AUTO_BACKUP_FILE_NAME) &&
+                name.endsWith(".json")
+        }?.maxByOrNull { it.lastModified() }
+    }
+
+    private suspend fun buildBackupJson(): String {
+        val settings = preferencesRepository.settings.first()
+        val maint = maintenanceRepository.state.first()
+
+        val root = JSONObject()
+        root.put("version", 1)
+        root.put("exportedAtMs", System.currentTimeMillis())
+        root.put("settings", JSONObject(settings.toJsonString()))
+
+        val odo = JSONObject().apply {
+            put("totalKm", maint.odometer.totalKm)
+            put("tripAKm", maint.odometer.tripAKm)
+            put("tripBKm", maint.odometer.tripBKm)
+            put("updatedAtMs", maint.odometer.updatedAtMs)
+        }
+        root.put("odometer", odo)
+
+        val eventsArr = JSONArray()
+        for (ev in maint.events) {
+            eventsArr.put(
+                JSONObject().apply {
+                    put("typeName", ev.typeName)
+                    put("title", ev.title)
+                    put("dateEpochMs", ev.dateEpochMs)
+                    put("odometerKm", ev.odometerKm)
+                    put("notes", ev.notes)
+                    if (ev.cost != null) put("cost", ev.cost)
+                    if (ev.tireFlPsi != null) put("tireFlPsi", ev.tireFlPsi.toDouble())
+                    if (ev.tireFrPsi != null) put("tireFrPsi", ev.tireFrPsi.toDouble())
+                    if (ev.tireRlPsi != null) put("tireRlPsi", ev.tireRlPsi.toDouble())
+                    if (ev.tireRrPsi != null) put("tireRrPsi", ev.tireRrPsi.toDouble())
+                },
+            )
+        }
+        root.put("events", eventsArr)
+
+        val remArr = JSONArray()
+        for (r in maint.reminders) {
+            remArr.put(
+                JSONObject().apply {
+                    put("typeName", r.typeName)
+                    put("label", r.label)
+                    if (r.intervalKm != null) put("intervalKm", r.intervalKm)
+                    if (r.intervalMonths != null) put("intervalMonths", r.intervalMonths)
+                    if (r.intervalDays != null) put("intervalDays", r.intervalDays)
+                    put("lastDoneKm", r.lastDoneKm)
+                    put("lastDoneEpochMs", r.lastDoneEpochMs)
+                    put("enabled", r.enabled)
+                },
+            )
+        }
+        root.put("reminders", remArr)
+
+        val docsArr = JSONArray()
+        for (d in maint.documents) {
+            docsArr.put(
+                JSONObject().apply {
+                    put("docType", d.docType)
+                    put("label", d.label)
+                    if (d.expiryEpochMs != null) put("expiryEpochMs", d.expiryEpochMs)
+                },
+            )
+        }
+        root.put("documents", docsArr)
+        return root.toString(2)
+    }
+
     suspend fun importLatestFromDownloads(): BackupResult = withContext(Dispatchers.IO) {
         try {
-            val dir = downloadsDir()
-            val latest = dir.listFiles { _, name ->
-                name.startsWith("ImprezaLauncher_backup_") && name.endsWith(".json")
-            }?.maxByOrNull { it.lastModified() }
+            val latest = findLatestBackupFile()
                 ?: return@withContext BackupResult(false, "No se encontró ningún respaldo en Descargas")
 
             val root = JSONObject(latest.readText(Charsets.UTF_8))
@@ -199,5 +224,9 @@ class BackupManager(
             logger.log("BACKUP", "Error al importar: ${e.message}")
             BackupResult(false, "Error al importar respaldo: ${e.message}")
         }
+    }
+
+    companion object {
+        const val AUTO_BACKUP_FILE_NAME = "ImprezaLauncher_autobackup.json"
     }
 }

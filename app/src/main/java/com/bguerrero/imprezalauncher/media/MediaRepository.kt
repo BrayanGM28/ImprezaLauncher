@@ -1,8 +1,10 @@
 package com.bguerrero.imprezalauncher.media
 
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.app.ActivityOptions
 import android.graphics.Bitmap
 import android.graphics.Rect
@@ -10,6 +12,8 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -18,6 +22,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.bguerrero.imprezalauncher.core.MediaSourceId
 import com.bguerrero.imprezalauncher.core.MediaUiState
+import com.bguerrero.imprezalauncher.core.RollingLogger
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,7 +39,10 @@ import kotlinx.coroutines.launch
  * Gestiona MediaSessionManager, selección inteligente de sesión activa,
  * caché de carátula escalada, interpolación local de progreso y acciones de Radio FM.
  */
-class MediaRepository(private val context: Context) {
+class MediaRepository(
+    private val context: Context,
+    private val logger: RollingLogger? = null,
+) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -61,6 +70,22 @@ class MediaRepository(private val context: Context) {
     private var anchorElapsedMs: Long = 0L
     private var playbackSpeed: Float = 1f
 
+    private var broadcastFreqText: String? = null
+    private var broadcastStationText: String? = null
+
+    private val fmBroadcastReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            val act = intent?.action ?: return
+            val extras = intent.extras
+            val summary = buildExtrasSummary(extras)
+            logger?.log("RADIO", "Broadcast $act [$summary]")
+            extractFmFromBundle(extras)
+            if (_state.value.source == MediaSourceId.RADIO_FM) {
+                publishFmOverride()
+            }
+        }
+    }
+
     private val sessionsChangedListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
         handleSessionsChanged(controllers.orEmpty())
     }
@@ -84,12 +109,128 @@ class MediaRepository(private val context: Context) {
         MediaListenerService.onConnectionChanged = {
             mainHandler.post { refreshSessions() }
         }
+        MediaListenerService.onFmDebugEvent = { msg ->
+            logger?.log("RADIO", msg)
+        }
+        registerFmBroadcastReceiver()
         scope.launch {
             MediaListenerService.fmFrequencyText.collect { freq ->
                 if (_state.value.source == MediaSourceId.RADIO_FM && freq != null) {
-                    _state.value = _state.value.copy(title = "Radio FM · $freq")
+                    publishFmOverride()
                 }
             }
+        }
+        scope.launch {
+            MediaListenerService.fmStationText.collect { station ->
+                if (_state.value.source == MediaSourceId.RADIO_FM && !station.isNullOrBlank()) {
+                    publishFmOverride()
+                }
+            }
+        }
+    }
+
+    private fun registerFmBroadcastReceiver() {
+        val actions = listOf(
+            "com.android.fmradio.freq",
+            "com.android.fmradio.rds",
+            "com.android.fmradio.station",
+            "com.android.fmradio.action.FREQ_CHANGED",
+            "com.android.fmradio.PLAY_STATE",
+            "com.qf.fmradio.action.FREQ",
+            "com.qf.radio.INFO",
+            "com.qf.action.RADIO_INFO",
+            "com.qf.fm.FREQ",
+            "com.tw.radio.ACTION_RADIO_STATE",
+            "com.microntek.radio.report",
+            "com.syu.ms.radio",
+            "action.hct.radio.info",
+            "com.ts.radio.INFO",
+            "android.media.METADATA_CHANGED",
+        )
+        val filter = IntentFilter()
+        actions.forEach { filter.addAction(it) }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(fmBroadcastReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                context.registerReceiver(fmBroadcastReceiver, filter)
+            }
+        } catch (t: Throwable) {
+            logger?.log("RADIO", "No se pudo registrar receptor FM: ${t.message}")
+        }
+    }
+
+    private fun buildExtrasSummary(bundle: Bundle?): String {
+        if (bundle == null) return ""
+        return try {
+            bundle.keySet().take(12).joinToString(", ") { k ->
+                @Suppress("DEPRECATION")
+                "$k=${bundle.get(k)}"
+            }
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun extractFmFromBundle(bundle: Bundle?) {
+        if (bundle == null) return
+        val freqCandidate = listOf("freq", "frequency", "fm_freq", "channel").firstNotNullOfOrNull { key ->
+            @Suppress("DEPRECATION")
+            val v = bundle.get(key)
+            parseFmFrequencyValue(v)
+        }
+        if (freqCandidate != null) {
+            broadcastFreqText = freqCandidate
+        }
+        val stationCandidate = listOf("rds", "ps", "station", "station_name", "name", "title", "artist")
+            .firstNotNullOfOrNull { key ->
+                bundle.getCharSequence(key)?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            }
+        if (stationCandidate != null) {
+            broadcastStationText = stationCandidate
+        }
+    }
+
+    private fun parseFmFrequencyValue(raw: Any?): String? {
+        val text = raw?.toString()?.trim().orEmpty()
+        if (text.isBlank()) return null
+        val num = text.replace(',', '.').toDoubleOrNull()
+        val mhz = when {
+            num == null -> return FM_TEXT_REGEX.find(text)?.value
+            num in 87.0..108.9 -> num
+            num in 870.0..1089.0 -> num / 10.0
+            num in 8700.0..10890.0 -> num / 100.0
+            num in 87000.0..108900.0 -> num / 1000.0
+            else -> return null
+        }
+        return String.format(Locale.US, "%.1f MHz", mhz)
+    }
+
+    private fun readSystemRadioFallback(): String? {
+        val keys = listOf("fm_freq", "radio_freq", "qf_radio_freq", "current_radio_freq")
+        for (k in keys) {
+            val valStr = runCatching { Settings.System.getString(context.contentResolver, k) }.getOrNull()
+            val parsed = parseFmFrequencyValue(valStr)
+            if (parsed != null) return parsed
+        }
+        return null
+    }
+
+    private fun publishFmOverride() {
+        val freq = broadcastFreqText
+            ?: MediaListenerService.fmFrequencyText.value
+            ?: readSystemRadioFallback()
+        val station = broadcastStationText ?: MediaListenerService.fmStationText.value
+        val cur = _state.value
+        val nextTitle = if (!freq.isNullOrBlank()) "Radio FM · $freq" else cur.title
+        val nextArtist = when {
+            !station.isNullOrBlank() -> station
+            cur.artist.isBlank() || cur.artist == "Sintonizador de fábrica" -> "Sintonizador de fábrica"
+            else -> cur.artist
+        }
+        if (nextTitle != cur.title || nextArtist != cur.artist) {
+            _state.value = cur.copy(title = nextTitle, artist = nextArtist)
         }
     }
 
@@ -241,15 +382,30 @@ class MediaRepository(private val context: Context) {
         val rawArtist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
             ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
             ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION)
 
-        val fmFreq = MediaListenerService.fmFrequencyText.value
+        if (source == MediaSourceId.RADIO_FM) {
+            extractFmFromBundle(pb?.extras)
+            val metaSummary = listOfNotNull(rawTitle, rawArtist).joinToString(" | ")
+            if (metaSummary.isNotBlank()) {
+                logger?.log("RADIO", "MediaSession[$pkg]: $metaSummary")
+            }
+        }
+
+        val fmFreq = broadcastFreqText
+            ?: MediaListenerService.fmFrequencyText.value
+            ?: if (source == MediaSourceId.RADIO_FM) readSystemRadioFallback() else null
+        val fmStation = broadcastStationText ?: MediaListenerService.fmStationText.value
         val title = when {
             source == MediaSourceId.RADIO_FM && !fmFreq.isNullOrBlank() -> "Radio FM · $fmFreq"
-            source == MediaSourceId.RADIO_FM && rawTitle.isNullOrBlank() -> "Radio FM"
+            source == MediaSourceId.RADIO_FM && !rawTitle.isNullOrBlank() -> rawTitle
+            source == MediaSourceId.RADIO_FM -> "Radio FM"
             !rawTitle.isNullOrBlank() -> rawTitle
             else -> source.label
         }
         val artist = when {
+            source == MediaSourceId.RADIO_FM && !fmStation.isNullOrBlank() -> fmStation
             source == MediaSourceId.RADIO_FM && rawArtist.isNullOrBlank() -> "Sintonizador de fábrica"
             !rawArtist.isNullOrBlank() -> rawArtist
             else -> ""
@@ -531,13 +687,17 @@ class MediaRepository(private val context: Context) {
         MediaSourceId.SPOTIFY, MediaSourceId.XUPER -> null
     }
 
-    private fun sourceForPackage(pkg: String): MediaSourceId = when (pkg) {
-        "com.google.android.apps.youtube.music" -> MediaSourceId.YOUTUBE_MUSIC
-        "com.google.android.youtube" -> MediaSourceId.YOUTUBE
-        "com.spotify.music" -> MediaSourceId.SPOTIFY
-        MediaListenerService.FM_RADIO_PACKAGE -> MediaSourceId.RADIO_FM
-        xuperPackage -> MediaSourceId.XUPER
-        "com.qf.musicplayer" -> MediaSourceId.LOCAL_MUSIC
+    private fun sourceForPackage(pkg: String): MediaSourceId = when {
+        pkg == "com.google.android.apps.youtube.music" -> MediaSourceId.YOUTUBE_MUSIC
+        pkg == "com.google.android.youtube" -> MediaSourceId.YOUTUBE
+        pkg == "com.spotify.music" -> MediaSourceId.SPOTIFY
+        pkg == MediaListenerService.FM_RADIO_PACKAGE || pkg.contains("fmradio", ignoreCase = true) -> MediaSourceId.RADIO_FM
+        pkg == xuperPackage -> MediaSourceId.XUPER
+        pkg == "com.qf.musicplayer" -> MediaSourceId.LOCAL_MUSIC
         else -> preferredSource
+    }
+
+    companion object {
+        private val FM_TEXT_REGEX = Regex("""\b(?:8[7-9]|9\d|10[0-8])[.,]\d{1,2}\s*(?:MHz|FM)?\b""", RegexOption.IGNORE_CASE)
     }
 }

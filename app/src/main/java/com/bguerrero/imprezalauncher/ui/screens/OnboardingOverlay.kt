@@ -50,6 +50,8 @@ fun OnboardingOverlay(
     settings: LauncherSettings,
     onUpdateSettings: ((LauncherSettings) -> LauncherSettings) -> Unit,
     onFinish: () -> Unit,
+    availableBackupName: String? = null,
+    onRestoreBackup: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = ImprezaThemeTokens.colors
@@ -102,6 +104,45 @@ fun OnboardingOverlay(
                             text = "Bienvenido a ImprezaLauncher",
                             style = ImprezaTypography.greeting.copy(color = colors.text, fontSize = 22.sp),
                         )
+                        if (!availableBackupName.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.ok.copy(alpha = 0.14f))
+                                    .border(1.dp, colors.ok.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                    .clickable(onClick = onRestoreBackup)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                            ) {
+                                BasicText(
+                                    text = "Respaldo encontrado ($availableBackupName) — Toca aquí para restaurar tus ajustes y registros",
+                                    style = ImprezaTypography.gaugeLabel.copy(
+                                        color = colors.ok,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.accent.copy(alpha = 0.12f))
+                                    .border(0.75.dp, colors.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                    .clickable(onClick = onRestoreBackup)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                BasicText(
+                                    text = "¿Ya usabas ImprezaLauncher? Toca para buscar y restaurar respaldo en Descargas",
+                                    style = ImprezaTypography.gaugeLabel.copy(
+                                        color = colors.accent,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                )
+                            }
+                        }
                         BasicText(
                             text = "¿Cómo quieres que te salude en el panel?",
                             style = ImprezaTypography.trackArtist.copy(color = colors.textSoft),

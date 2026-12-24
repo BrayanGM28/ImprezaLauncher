@@ -75,6 +75,16 @@ Hito actual: M9 — Rendimiento, robustez, respaldo/exportar, QA final y guía d
     5. **Conexiones**: toque largo en la columna o sobre Wi-Fi/Bluetooth abre directamente `ACTION_WIFI_SETTINGS` / `ACTION_BLUETOOTH_SETTINGS`.
     6. **Reproductor**: carátula más grande a la izquierda, título/artista corridos y botón **Fuente** movido al lado derecho debajo de **Expandir**.
     7. **Cajón de Apps**: íconos ampliados (`74 dp` / `66 dp` en celdas de `132 dp`).
+- **Prueba 4 en carro real (build-8 / v0.3.0, 2026-12-24):**
+  - ADB local autorizó en `127.0.0.1:5555`, pero `parseTasks()` no encontraba tareas (`"tarea no encontrada"`), dejando Maps con tamaño fijo por defecto (`(184,134)-(1350,847)`) y Multimedia a pantalla completa. Además, cada build firmaba con un `debug.keystore` distinto impidiendo actualizar encima.
+  - Correcciones aplicadas en **v0.4.0 (`build-9`)**:
+    1. **Ventanas y detección Android 10**: `LocalAdbClient` ahora consulta `am stack list` + `dumpsys activity activities` (soporta `TaskRecord{...}` y `taskId=`) con reintentos tras `--windowingMode 5`; `MainLauncherScreen` mide las coordenadas reales de pantalla (`WindowSlot` tras `com.qf.navigationbar` y `LeftRail`) para posicionar exactamente **Base** y **Multimedia + Maps**. Eliminados los modos `Solo Maps` y `Solo Multimedia`.
+    2. **Barra lateral izquierda**: quitado `Inicio` (duplicado de la barra superior del TS10); **Modo** (`Base` ↔ `Multim.`) arriba con badge de alertas, **Wi-Fi** y **Bluetooth** separados con su propio icono y toque largo a redes/dispositivos del sistema.
+    3. **Tema Subaru MFD**: agregado preset `SUBARU_MFD` (día y noche inspirados en la pantalla MFD del Impreza 2014) en **Apariencia**, conservando el tema Starlink clásico.
+    4. **OBD2 (modelo OBDPulse v1.2)**: reemplazada la curva por puntos con solo 4 valores (`Potencia máx. @ RPM`, `Torque máx. @ RPM`) + añadida métrica `est_torque_nm` y PIDs nativos `0x62`/`0x63`.
+    5. **Radio FM TS10**: ampliada lectura mediante `RemoteViews`, extras completos de notificaciones, receptores broadcast QF/TS10/AOSP y respaldo `Settings.System`.
+    6. **Ajustes, carátula y Mantenimiento**: Ajustes ya no transparenta la pantalla Base debajo; carátula más grande ajustando espaciado de la barra; Mantenimiento rediseñado en 3 pestañas permitiendo editar intervalo (km/meses/días), fecha y kilometraje.
+    7. **Actualizaciones sin perder datos y diagnóstico `.log`**: keystore persistente configurado en GitHub Secrets (`ANDROID_KEYSTORE_*`) para actualizar futuros APKs encima; respaldo automático en `Downloads/ImprezaLauncher_autobackup.json` con restauración en primer arranque; botón **Exportar archivo .log a Descargas** en Diagnóstico.
 
 ## Próximo paso exacto (UNA acción concreta)
-Subir el repositorio a GitHub (`git add . && git commit ... && git push -u origin main`), esperar que **GitHub Actions** ejecute `testDebugUnitTest assembleDebug`, descargar `app-debug.apk` e instalarlo en el TS10 siguiendo `GUIA_INSTALACION.md`.
+Compilar `v0.4.0` en GitHub Actions, verificar firma persistente y validar los 12 ajustes en el TS10.

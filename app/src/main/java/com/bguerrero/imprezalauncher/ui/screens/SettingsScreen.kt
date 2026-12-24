@@ -62,6 +62,7 @@ import com.bguerrero.imprezalauncher.obd.ObdCatalog
 import com.bguerrero.imprezalauncher.obd.ObdDevice
 import com.bguerrero.imprezalauncher.obd.ObdSnapshot
 import com.bguerrero.imprezalauncher.core.PicoYPlaca
+import com.bguerrero.imprezalauncher.data.ColorThemePreset
 import com.bguerrero.imprezalauncher.data.ConnectivityStrategy
 import com.bguerrero.imprezalauncher.data.DayNightMode
 import com.bguerrero.imprezalauncher.data.DistanceUnit
@@ -133,9 +134,12 @@ fun SettingsScreen(
         tireFrPsi: Float?,
         tireRlPsi: Float?,
         tireRrPsi: Float?,
+        dateEpochMs: Long,
+        updateMatchingReminder: Boolean,
     ) -> Unit,
     onDeleteMaintenanceEvent: (Long) -> Unit,
     onToggleReminderEnabled: (MaintenanceReminderEntity) -> Unit,
+    onUpdateReminder: (MaintenanceReminderEntity) -> Unit,
     onMarkReminderDone: (MaintenanceReminderEntity) -> Unit,
     onUpdateDocumentExpiry: (docType: String, label: String, expiryMs: Long?) -> Unit,
     onReopenOnboarding: () -> Unit,
@@ -148,6 +152,7 @@ fun SettingsScreen(
     onImportBackup: () -> Unit,
     backupStatusMessage: String?,
     recentLogLines: List<String>,
+    onExportLogs: () -> Unit,
     onClearLogs: () -> Unit,
     onClose: () -> Unit,
     initialSection: String? = null,
@@ -160,7 +165,12 @@ fun SettingsScreen(
     var selectedSection by remember(initialSection) { mutableStateOf(startSection) }
 
     GlassPanel(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                colors.bgTop.copy(alpha = 0.94f),
+                RoundedCornerShape(ImprezaDimens.glassRadius),
+            ),
         cornerRadius = ImprezaDimens.glassRadius,
         showBorder = true,
     ) {
@@ -313,6 +323,7 @@ fun SettingsScreen(
                             onAddEvent = onAddMaintenanceEvent,
                             onDeleteEvent = onDeleteMaintenanceEvent,
                             onToggleReminderEnabled = onToggleReminderEnabled,
+                            onUpdateReminder = onUpdateReminder,
                             onMarkReminderDone = onMarkReminderDone,
                             onUpdateDocumentExpiry = onUpdateDocumentExpiry,
                         )
@@ -345,6 +356,7 @@ fun SettingsScreen(
                             onSelectWindowTask = onSelectWindowTask,
                             onResizeSelectedWindowTask = onResizeSelectedWindowTask,
                             recentLogLines = recentLogLines,
+                            onExportLogs = onExportLogs,
                             onClearLogs = onClearLogs,
                         )
                     }
@@ -403,9 +415,15 @@ private fun AppearanceSection(
     onUpdate: ((LauncherSettings) -> LauncherSettings) -> Unit,
 ) {
     val isDayNow = DayNightSchedule.isDayNow(settings)
+    SettingChipGroup(
+        label = "Tema de colores (día y noche)",
+        options = ColorThemePreset.entries.map { it to it.label },
+        selected = settings.colorThemePreset,
+        onSelect = { preset -> onUpdate { it.copy(colorThemePreset = preset) } },
+    )
     SettingInfoCard(
         title = "Estado actual",
-        body = if (isDayNow) "Modo Día (azul marino iluminado)" else "Modo Noche (azul profundo con estrellas)",
+        body = "${settings.colorThemePreset.label} · ${if (isDayNow) "Modo Día" else "Modo Noche"}",
     )
     SettingChipGroup(
         label = "Modo día / noche",
@@ -571,26 +589,6 @@ private fun ObdSection(
     onOpenBluetoothSettings: () -> Unit,
     onConnectNow: () -> Unit,
 ) {
-    fun updatePowerCurvePoint(index: Int, delta: Int) {
-        onUpdate { current ->
-            val curve = current.obdPowerCurvePercent.toMutableList()
-            val peakIndex = LauncherSettings.OBD_POWER_CURVE_PEAK_INDEX
-            val minValue = when {
-                index == 0 -> 0
-                index <= peakIndex -> curve[index - 1]
-                index < curve.lastIndex -> curve[index + 1]
-                else -> 0
-            }
-            val maxValue = when {
-                index < peakIndex -> curve[index + 1]
-                index == peakIndex -> 100
-                else -> curve[index - 1]
-            }
-            curve[index] = (curve[index] + delta).coerceIn(minValue, maxValue)
-            current.copy(obdPowerCurvePercent = curve)
-        }
-    }
-
     SettingInfoCard(
         title = "Estado OBD2",
         body = "${obdSnapshot.connectionState.label}${if (obdSnapshot.statusMessage.isBlank()) "" else " · ${obdSnapshot.statusMessage}"}",
@@ -658,27 +656,32 @@ private fun ObdSection(
         onSelect = { tr -> onUpdate { it.copy(transmission = tr) } },
     )
     SettingStepperRow(
-        label = "Potencia máx. ref. (estimada)",
+        label = "Potencia máxima (hp)",
         valueText = "${settings.maxPowerHp} hp",
-        onDecrease = { onUpdate { it.copy(maxPowerHp = (it.maxPowerHp - 2).coerceIn(80, 350)) } },
-        onIncrease = { onUpdate { it.copy(maxPowerHp = (it.maxPowerHp + 2).coerceIn(80, 350)) } },
+        onDecrease = { onUpdate { it.copy(maxPowerHp = (it.maxPowerHp - 2).coerceIn(60, 500)) } },
+        onIncrease = { onUpdate { it.copy(maxPowerHp = (it.maxPowerHp + 2).coerceIn(60, 500)) } },
+    )
+    SettingStepperRow(
+        label = "RPM de potencia máxima",
+        valueText = "${settings.maxPowerRpm} rpm",
+        onDecrease = { onUpdate { it.copy(maxPowerRpm = (it.maxPowerRpm - 100).coerceIn(3000, 9000)) } },
+        onIncrease = { onUpdate { it.copy(maxPowerRpm = (it.maxPowerRpm + 100).coerceIn(3000, 9000)) } },
+    )
+    SettingStepperRow(
+        label = "Torque máximo (Nm)",
+        valueText = "${settings.maxTorqueNm} Nm",
+        onDecrease = { onUpdate { it.copy(maxTorqueNm = (it.maxTorqueNm - 2).coerceIn(60, 900)) } },
+        onIncrease = { onUpdate { it.copy(maxTorqueNm = (it.maxTorqueNm + 2).coerceIn(60, 900)) } },
+    )
+    SettingStepperRow(
+        label = "RPM de torque máximo",
+        valueText = "${settings.maxTorqueRpm} rpm",
+        onDecrease = { onUpdate { it.copy(maxTorqueRpm = (it.maxTorqueRpm - 100).coerceIn(1500, 7500)) } },
+        onIncrease = { onUpdate { it.copy(maxTorqueRpm = (it.maxTorqueRpm + 100).coerceIn(1500, 7500)) } },
     )
     SettingInfoCard(
-        title = "Curva de potencia estimada",
-        body = "Porcentaje de la potencia máxima disponible a cada RPM. Se interpola entre puntos y se combina con la carga del motor.",
-    )
-    settings.obdPowerCurvePercent.forEachIndexed { index, percent ->
-        val rpm = LauncherSettings.DEFAULT_OBD_POWER_CURVE_RPM_POINTS[index]
-        SettingStepperRow(
-            label = "Curva a $rpm rpm",
-            valueText = "$percent%",
-            onDecrease = { updatePowerCurvePoint(index, -2) },
-            onIncrease = { updatePowerCurvePoint(index, 2) },
-        )
-    }
-    SettingInfoCard(
-        title = "Integración con OBDPulse",
-        body = "La conexión clásica SPP, BLE y el simulador están disponibles. Los valores extendidos específicos de Subaru quedan pendientes de validar con el vehículo y OBDPulse.",
+        title = "Cálculo OBDPulse integrado",
+        body = "Potencia (hp) y Torque (Nm) estimados se calculan con la fórmula de OBDPulse usando potencia máx. @ RPM, torque máx. @ RPM, carga del motor o MAF.",
     )
 }
 
@@ -768,236 +771,474 @@ private fun MaintenanceSettingsSection(
         tireFrPsi: Float?,
         tireRlPsi: Float?,
         tireRrPsi: Float?,
+        dateEpochMs: Long,
+        updateMatchingReminder: Boolean,
     ) -> Unit,
     onDeleteEvent: (Long) -> Unit,
     onToggleReminderEnabled: (MaintenanceReminderEntity) -> Unit,
+    onUpdateReminder: (MaintenanceReminderEntity) -> Unit,
     onMarkReminderDone: (MaintenanceReminderEntity) -> Unit,
     onUpdateDocumentExpiry: (docType: String, label: String, expiryMs: Long?) -> Unit,
 ) {
     val colors = ImprezaThemeTokens.colors
     val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+    var activeTab by remember { mutableStateOf(0) } // 0=Recordatorios, 1=Registrar, 2=Historial y SOAT
+    var editingReminderId by remember { mutableStateOf<Long?>(null) }
 
-    SettingChipGroup(
-        label = "Anticipación aviso SOAT / Tecnomecánica",
-        options = listOf(30 to "30 días", 15 to "15 días", 7 to "7 días"),
-        selected = settings.reminderAdvanceDays,
-        onSelect = { days -> onUpdate { it.copy(reminderAdvanceDays = days) } },
-    )
-
-    // Documentos del vehículo (SOAT y Técnico-mecánica)
-    SettingCardContainer(title = "SOAT y Técnico-mecánica (formato AAAA-MM-DD)") {
-        for (doc in maintenanceState.documents) {
-            var draftDate by remember(doc.docType, doc.expiryEpochMs) {
-                mutableStateOf(doc.expiryEpochMs?.let { dateFmt.format(Date(it)) }.orEmpty())
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    // Selector de subpestañas amigable
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val tabs = listOf("Recordatorios", "Registrar cambio", "Historial y SOAT")
+        tabs.forEachIndexed { index, title ->
+            val selected = activeTab == index
+            val tabShape = RoundedCornerShape(12.dp)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(tabShape)
+                    .background(
+                        if (selected) colors.accent.copy(alpha = 0.26f)
+                        else Color.White.copy(alpha = 0.06f),
+                        tabShape,
+                    )
+                    .border(
+                        width = if (selected) 1.25.dp else 0.75.dp,
+                        color = if (selected) colors.accent else colors.glassBorder,
+                        shape = tabShape,
+                    )
+                    .clickable { activeTab = index }
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 BasicText(
-                    text = doc.label,
-                    style = ImprezaTypography.gaugeLabel.copy(color = colors.textSoft),
+                    text = title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = ImprezaTypography.gaugeLabel.copy(
+                        fontSize = 13.sp,
+                        color = if (selected) colors.accent else colors.text,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    ),
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
+            }
+        }
+    }
+
+    when (activeTab) {
+        0 -> {
+            // TAB 1: Recordatorios editables (km, intervalo y fecha)
+            val currentKm = maintenanceState.odometer.totalKm
+            SettingCardContainer(title = "Recordatorios de mantenimiento (${currentKm.toInt()} km actuales)") {
+                for (rem in maintenanceState.reminders) {
+                    val remainingKm = rem.intervalKm?.let { (rem.lastDoneKm + it) - currentKm }
+                    val kmDue = remainingKm != null && remainingKm <= 0.0
+                    val intervalDesc = listOfNotNull(
+                        rem.intervalKm?.let { "Cada $it km" },
+                        rem.intervalMonths?.let { "Cada $it mes(es)" },
+                        rem.intervalDays?.let { "Cada $it días" },
+                    ).joinToString(" · ").ifBlank { "Sin intervalo" }
+                    val statusText = when {
+                        !rem.enabled -> "Pausado"
+                        kmDue -> "Vencido por ${(-remainingKm!!).toInt()} km"
+                        remainingKm != null -> "Faltan ${remainingKm.toInt()} km"
+                        else -> "Activo"
+                    }
+                    val statusColor = when {
+                        !rem.enabled -> colors.textMuted
+                        kmDue -> colors.warn
+                        else -> colors.ok
+                    }
+
+                    val cardShape = RoundedCornerShape(12.dp)
+                    Column(
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0x66040B18))
-                            .border(0.75.dp, colors.glassBorder, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.CenterStart,
+                            .fillMaxWidth()
+                            .clip(cardShape)
+                            .background(Color.White.copy(alpha = 0.045f), cardShape)
+                            .border(0.75.dp, colors.glassBorder, cardShape)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (draftDate.isEmpty()) {
-                            BasicText(
-                                text = "Ej: 2026-12-31",
-                                style = ImprezaTypography.gaugeLabel.copy(color = colors.textMuted.copy(alpha = 0.6f)),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                BasicText(
+                                    text = rem.label,
+                                    style = ImprezaTypography.settingsItem.copy(
+                                        fontSize = 14.sp,
+                                        color = if (rem.enabled) colors.text else colors.textMuted,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                )
+                                BasicText(
+                                    text = "$intervalDesc · Último: ${rem.lastDoneKm.toInt()} km (${dateFmt.format(Date(rem.lastDoneEpochMs))})",
+                                    style = ImprezaTypography.gaugeLabel.copy(color = colors.textMuted),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(statusColor.copy(alpha = 0.16f))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                BasicText(
+                                    text = statusText,
+                                    style = ImprezaTypography.gaugeUnit.copy(
+                                        color = statusColor,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SmallActionChip(
+                                label = "Hecho hoy",
+                                onClick = { onMarkReminderDone(rem) },
+                            )
+                            SmallActionChip(
+                                label = if (editingReminderId == rem.id) "Cerrar edición" else "Editar fecha / km / intervalo",
+                                onClick = {
+                                    editingReminderId = if (editingReminderId == rem.id) null else rem.id
+                                },
+                            )
+                            Spacer(modifier = Modifier.weight(1f))
+                            SmallActionChip(
+                                label = if (rem.enabled) "ON" else "OFF",
+                                onClick = { onToggleReminderEnabled(rem) },
                             )
                         }
-                        BasicTextField(
-                            value = draftDate,
-                            onValueChange = { draftDate = it.take(10) },
-                            singleLine = true,
-                            cursorBrush = SolidColor(colors.accent),
-                            textStyle = ImprezaTypography.trackArtist.copy(color = colors.text),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    SmallActionChip(
-                        label = "Guardar",
-                        onClick = {
-                            val parsed = try {
-                                if (draftDate.isBlank()) null else dateFmt.parse(draftDate.trim())?.time
-                            } catch (_: Exception) {
-                                null
+
+                        if (editingReminderId == rem.id) {
+                            var draftIntervalKm by remember(rem.id, rem.intervalKm) {
+                                mutableStateOf(rem.intervalKm?.toString().orEmpty())
                             }
-                            if (draftDate.isBlank() || parsed != null) {
-                                onUpdateDocumentExpiry(doc.docType, doc.label, parsed)
+                            var draftIntervalMonths by remember(rem.id, rem.intervalMonths) {
+                                mutableStateOf(rem.intervalMonths?.toString().orEmpty())
                             }
-                        },
-                    )
-                }
-            }
-        }
-    }
+                            var draftIntervalDays by remember(rem.id, rem.intervalDays) {
+                                mutableStateOf(rem.intervalDays?.toString().orEmpty())
+                            }
+                            var draftLastKm by remember(rem.id, rem.lastDoneKm) {
+                                mutableStateOf(rem.lastDoneKm.toInt().toString())
+                            }
+                            var draftLastDate by remember(rem.id, rem.lastDoneEpochMs) {
+                                mutableStateOf(dateFmt.format(Date(rem.lastDoneEpochMs)))
+                            }
 
-    // Recordatorios por km / fecha
-    SettingCardContainer(title = "Recordatorios activos") {
-        for (rem in maintenanceState.reminders) {
-            val intervalDesc = listOfNotNull(
-                rem.intervalKm?.let { "$it km" },
-                rem.intervalMonths?.let { "$it mes(es)" },
-                rem.intervalDays?.let { "$it días" },
-            ).joinToString(" · ")
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White.copy(alpha = 0.04f))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    BasicText(
-                        text = rem.label,
-                        style = ImprezaTypography.gaugeLabel.copy(
-                            color = if (rem.enabled) colors.text else colors.textMuted,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                    )
-                    BasicText(
-                        text = "Cada $intervalDesc · Último: ${rem.lastDoneKm.toInt()} km (${dateFmt.format(Date(rem.lastDoneEpochMs))})",
-                        style = ImprezaTypography.gaugeUnit.copy(color = colors.textMuted),
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallActionChip(
-                        label = "Hecho",
-                        onClick = { onMarkReminderDone(rem) },
-                    )
-                    SmallActionChip(
-                        label = if (rem.enabled) "ON" else "OFF",
-                        onClick = { onToggleReminderEnabled(rem) },
-                    )
-                }
-            }
-        }
-    }
-
-    // Nuevo registro de mantenimiento
-    var selectedType by remember { mutableStateOf(MaintenanceType.OIL_CHANGE) }
-    var customTitle by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
-    var costText by remember { mutableStateOf("") }
-    var flText by remember { mutableStateOf("32") }
-    var frText by remember { mutableStateOf("32") }
-    var rlText by remember { mutableStateOf("30") }
-    var rrText by remember { mutableStateOf("30") }
-
-    SettingChipGroup(
-        label = "Registrar evento — Tipo",
-        options = MaintenanceType.entries.map { it to it.label },
-        selected = selectedType,
-        onSelect = { selectedType = it },
-    )
-    if (selectedType == MaintenanceType.CUSTOM) {
-        SettingTextInputRow(
-            label = "Título del evento",
-            value = customTitle,
-            placeholder = "Ej: Cambio de bujías",
-            onValueChange = { customTitle = it },
-        )
-    }
-    if (selectedType == MaintenanceType.TIRE_PRESSURE) {
-        SettingCardContainer(title = "Presión de llantas (psi)") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                InlineMiniField("Del. Izq", flText, { flText = it }, Modifier.weight(1f))
-                InlineMiniField("Del. Der", frText, { frText = it }, Modifier.weight(1f))
-                InlineMiniField("Tras. Izq", rlText, { rlText = it }, Modifier.weight(1f))
-                InlineMiniField("Tras. Der", rrText, { rrText = it }, Modifier.weight(1f))
-            }
-        }
-    }
-    SettingTextInputRow(
-        label = "Notas (opcional)",
-        value = notes,
-        placeholder = "Ej: Aceite 0W-20 sintético + filtro OEM",
-        onValueChange = { notes = it },
-    )
-    SettingTextInputRow(
-        label = "Costo (opcional)",
-        value = costText,
-        placeholder = "Ej: 280000",
-        onValueChange = { costText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-    )
-    SettingActionButton(
-        label = "Guardar registro en ${maintenanceState.odometer.totalKm.toInt()} km",
-        onClick = {
-            onAddEvent(
-                selectedType,
-                customTitle.ifBlank { selectedType.label },
-                maintenanceState.odometer.totalKm,
-                notes,
-                costText.toDoubleOrNull(),
-                if (selectedType == MaintenanceType.TIRE_PRESSURE) flText.toFloatOrNull() else null,
-                if (selectedType == MaintenanceType.TIRE_PRESSURE) frText.toFloatOrNull() else null,
-                if (selectedType == MaintenanceType.TIRE_PRESSURE) rlText.toFloatOrNull() else null,
-                if (selectedType == MaintenanceType.TIRE_PRESSURE) rrText.toFloatOrNull() else null,
-            )
-            customTitle = ""
-            notes = ""
-            costText = ""
-        },
-    )
-
-    // Historial reciente
-    SettingCardContainer(title = "Historial (${maintenanceState.events.size} registros)") {
-        if (maintenanceState.events.isEmpty()) {
-            BasicText(
-                text = "Aún no hay eventos registrados.",
-                style = ImprezaTypography.gaugeLabel.copy(color = colors.textMuted),
-            )
-        } else {
-            for (ev in maintenanceState.events.take(15)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.04f))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        BasicText(
-                            text = "${ev.title} · ${dateFmt.format(Date(ev.dateEpochMs))}",
-                            style = ImprezaTypography.gaugeLabel.copy(
-                                color = colors.text,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                        )
-                        val tireInfo = if (ev.tireFlPsi != null) {
-                            " · LLantas ${ev.tireFlPsi}/${ev.tireFrPsi}/${ev.tireRlPsi}/${ev.tireRrPsi} psi"
-                        } else {
-                            ""
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0x88040B18))
+                                    .border(0.75.dp, colors.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    InlineMiniField(
+                                        label = "Cada cuántos km",
+                                        value = draftIntervalKm,
+                                        onValueChange = { draftIntervalKm = it.filter(Char::isDigit).take(6) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    InlineMiniField(
+                                        label = "Cada cuántos meses",
+                                        value = draftIntervalMonths,
+                                        onValueChange = { draftIntervalMonths = it.filter(Char::isDigit).take(3) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    InlineMiniField(
+                                        label = "O cada cuántos días",
+                                        value = draftIntervalDays,
+                                        onValueChange = { draftIntervalDays = it.filter(Char::isDigit).take(4) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    InlineMiniField(
+                                        label = "Último cambio (km)",
+                                        value = draftLastKm,
+                                        onValueChange = { draftLastKm = it.filter { ch -> ch.isDigit() || ch == '.' }.take(8) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    InlineMiniField(
+                                        label = "Fecha último cambio (AAAA-MM-DD)",
+                                        value = draftLastDate,
+                                        onValueChange = { draftLastDate = it.take(10) },
+                                        allowDateChars = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                SettingActionButton(
+                                    label = "Guardar cambios en ${rem.label}",
+                                    onClick = {
+                                        val parsedDateMs = runCatching {
+                                            dateFmt.parse(draftLastDate.trim())?.time
+                                        }.getOrNull() ?: rem.lastDoneEpochMs
+                                        onUpdateReminder(
+                                            rem.copy(
+                                                intervalKm = draftIntervalKm.toIntOrNull()?.takeIf { it > 0 },
+                                                intervalMonths = draftIntervalMonths.toIntOrNull()?.takeIf { it > 0 },
+                                                intervalDays = draftIntervalDays.toIntOrNull()?.takeIf { it > 0 },
+                                                lastDoneKm = draftLastKm.toDoubleOrNull()?.coerceAtLeast(0.0)
+                                                    ?: rem.lastDoneKm,
+                                                lastDoneEpochMs = parsedDateMs,
+                                            ),
+                                        )
+                                        editingReminderId = null
+                                    },
+                                )
+                            }
                         }
-                        val costInfo = ev.cost?.let { " · \$${it.toInt()}" }.orEmpty()
-                        BasicText(
-                            text = "${ev.odometerKm.toInt()} km$tireInfo$costInfo${if (ev.notes.isNotBlank()) " · ${ev.notes}" else ""}",
-                            style = ImprezaTypography.gaugeUnit.copy(color = colors.textMuted),
-                        )
                     }
-                    SmallActionChip(
-                        label = "Borrar",
-                        onClick = { onDeleteEvent(ev.id) },
+                }
+            }
+        }
+
+        1 -> {
+            // TAB 2: Registrar un nuevo cambio/mantenimiento (amigable, con fecha y km editables)
+            var selectedType by remember { mutableStateOf(MaintenanceType.OIL_CHANGE) }
+            var customTitle by remember { mutableStateOf("") }
+            var eventDateText by remember { mutableStateOf(dateFmt.format(Date())) }
+            var eventKmText by remember(maintenanceState.odometer.totalKm) {
+                mutableStateOf(maintenanceState.odometer.totalKm.toInt().toString())
+            }
+            var updateReminderToo by remember { mutableStateOf(true) }
+            var notes by remember { mutableStateOf("") }
+            var costText by remember { mutableStateOf("") }
+            var flText by remember { mutableStateOf("32") }
+            var frText by remember { mutableStateOf("32") }
+            var rlText by remember { mutableStateOf("30") }
+            var rrText by remember { mutableStateOf("30") }
+            var savedConfirm by remember { mutableStateOf<String?>(null) }
+
+            SettingChipGroup(
+                label = "1. ¿Qué servicio o cambio realizaste?",
+                options = MaintenanceType.entries.map { it to it.label },
+                selected = selectedType,
+                onSelect = {
+                    selectedType = it
+                    savedConfirm = null
+                },
+            )
+            if (selectedType == MaintenanceType.CUSTOM) {
+                SettingTextInputRow(
+                    label = "Título del servicio",
+                    value = customTitle,
+                    placeholder = "Ej: Cambio de bujías / Correa",
+                    onValueChange = { customTitle = it },
+                )
+            }
+
+            SettingCardContainer(title = "2. Fecha y kilometraje del servicio") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    InlineMiniField(
+                        label = "Fecha (AAAA-MM-DD)",
+                        value = eventDateText,
+                        onValueChange = { eventDateText = it.take(10) },
+                        allowDateChars = true,
+                        modifier = Modifier.weight(1f),
                     )
+                    InlineMiniField(
+                        label = "Kilometraje en el cambio (km)",
+                        value = eventKmText,
+                        onValueChange = { eventKmText = it.filter { ch -> ch.isDigit() || ch == '.' }.take(8) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            if (selectedType == MaintenanceType.TIRE_PRESSURE) {
+                SettingCardContainer(title = "Presión de llantas (psi)") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        InlineMiniField("Del. Izq", flText, { flText = it }, Modifier.weight(1f))
+                        InlineMiniField("Del. Der", frText, { frText = it }, Modifier.weight(1f))
+                        InlineMiniField("Tras. Izq", rlText, { rlText = it }, Modifier.weight(1f))
+                        InlineMiniField("Tras. Der", rrText, { rrText = it }, Modifier.weight(1f))
+                    }
+                }
+            }
+
+            SettingToggleRow(
+                label = "Actualizar también el recordatorio con esta fecha y km",
+                checked = updateReminderToo,
+                onToggle = { updateReminderToo = !updateReminderToo },
+            )
+            SettingTextInputRow(
+                label = "Notas o taller (opcional)",
+                value = notes,
+                placeholder = "Ej: Aceite 0W-20 sintético + filtro OEM",
+                onValueChange = { notes = it },
+            )
+            SettingTextInputRow(
+                label = "Costo (opcional)",
+                value = costText,
+                placeholder = "Ej: 280000",
+                onValueChange = { costText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+            )
+            SettingActionButton(
+                label = "Guardar ${customTitle.ifBlank { selectedType.label }}",
+                onClick = {
+                    val parsedDateMs = runCatching {
+                        dateFmt.parse(eventDateText.trim())?.time
+                    }.getOrNull() ?: System.currentTimeMillis()
+                    val enteredKm = eventKmText.toDoubleOrNull()?.coerceAtLeast(0.0)
+                        ?: maintenanceState.odometer.totalKm
+                    onAddEvent(
+                        selectedType,
+                        customTitle.ifBlank { selectedType.label },
+                        enteredKm,
+                        notes,
+                        costText.toDoubleOrNull(),
+                        if (selectedType == MaintenanceType.TIRE_PRESSURE) flText.toFloatOrNull() else null,
+                        if (selectedType == MaintenanceType.TIRE_PRESSURE) frText.toFloatOrNull() else null,
+                        if (selectedType == MaintenanceType.TIRE_PRESSURE) rlText.toFloatOrNull() else null,
+                        if (selectedType == MaintenanceType.TIRE_PRESSURE) rrText.toFloatOrNull() else null,
+                        parsedDateMs,
+                        updateReminderToo,
+                    )
+                    savedConfirm = "Guardado: ${customTitle.ifBlank { selectedType.label }} (${enteredKm.toInt()} km · $eventDateText)"
+                    customTitle = ""
+                    notes = ""
+                    costText = ""
+                },
+            )
+            if (savedConfirm != null) {
+                SettingInfoCard(title = "Registro guardado", body = savedConfirm!!)
+            }
+        }
+
+        else -> {
+            // TAB 3: Documentos (SOAT / Tecnomecánica) + Historial de registros
+            SettingChipGroup(
+                label = "Anticipación aviso SOAT / Tecnomecánica",
+                options = listOf(30 to "30 días", 15 to "15 días", 7 to "7 días"),
+                selected = settings.reminderAdvanceDays,
+                onSelect = { days -> onUpdate { it.copy(reminderAdvanceDays = days) } },
+            )
+
+            SettingCardContainer(title = "SOAT y Técnico-mecánica (AAAA-MM-DD)") {
+                for (doc in maintenanceState.documents) {
+                    var draftDate by remember(doc.docType, doc.expiryEpochMs) {
+                        mutableStateOf(doc.expiryEpochMs?.let { dateFmt.format(Date(it)) }.orEmpty())
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        BasicText(
+                            text = doc.label,
+                            style = ImprezaTypography.gaugeLabel.copy(color = colors.textSoft),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0x66040B18))
+                                    .border(0.75.dp, colors.glassBorder, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (draftDate.isEmpty()) {
+                                    BasicText(
+                                        text = "Ej: 2026-12-31",
+                                        style = ImprezaTypography.gaugeLabel.copy(color = colors.textMuted.copy(alpha = 0.6f)),
+                                    )
+                                }
+                                BasicTextField(
+                                    value = draftDate,
+                                    onValueChange = { draftDate = it.take(10) },
+                                    singleLine = true,
+                                    cursorBrush = SolidColor(colors.accent),
+                                    textStyle = ImprezaTypography.trackArtist.copy(color = colors.text),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            SmallActionChip(
+                                label = "Guardar",
+                                onClick = {
+                                    val parsed = try {
+                                        if (draftDate.isBlank()) null else dateFmt.parse(draftDate.trim())?.time
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                    if (draftDate.isBlank() || parsed != null) {
+                                        onUpdateDocumentExpiry(doc.docType, doc.label, parsed)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            SettingCardContainer(title = "Historial (${maintenanceState.events.size} registros)") {
+                if (maintenanceState.events.isEmpty()) {
+                    BasicText(
+                        text = "Aún no hay eventos registrados.",
+                        style = ImprezaTypography.gaugeLabel.copy(color = colors.textMuted),
+                    )
+                } else {
+                    for (ev in maintenanceState.events.take(25)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.04f))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                BasicText(
+                                    text = "${ev.title} · ${dateFmt.format(Date(ev.dateEpochMs))}",
+                                    style = ImprezaTypography.gaugeLabel.copy(
+                                        color = colors.text,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                )
+                                val tireInfo = if (ev.tireFlPsi != null) {
+                                    " · Llantas ${ev.tireFlPsi}/${ev.tireFrPsi}/${ev.tireRlPsi}/${ev.tireRrPsi} psi"
+                                } else {
+                                    ""
+                                }
+                                val costInfo = ev.cost?.let { " · \$${it.toInt()}" }.orEmpty()
+                                BasicText(
+                                    text = "${ev.odometerKm.toInt()} km$tireInfo$costInfo${if (ev.notes.isNotBlank()) " · ${ev.notes}" else ""}",
+                                    style = ImprezaTypography.gaugeUnit.copy(color = colors.textMuted),
+                                )
+                            }
+                            SmallActionChip(
+                                label = "Borrar",
+                                onClick = { onDeleteEvent(ev.id) },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1098,6 +1339,7 @@ private fun InlineMiniField(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    allowDateChars: Boolean = false,
 ) {
     val colors = ImprezaThemeTokens.colors
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1115,7 +1357,14 @@ private fun InlineMiniField(
         ) {
             BasicTextField(
                 value = value,
-                onValueChange = { raw -> onValueChange(raw.filter { it.isDigit() || it == '.' }.take(5)) },
+                onValueChange = { raw ->
+                    val filtered = if (allowDateChars) {
+                        raw.filter { it.isDigit() || it == '-' }.take(10)
+                    } else {
+                        raw.filter { it.isDigit() || it == '.' }.take(8)
+                    }
+                    onValueChange(filtered)
+                },
                 singleLine = true,
                 cursorBrush = SolidColor(colors.accent),
                 textStyle = ImprezaTypography.gaugeLabel.copy(color = colors.text),
@@ -1436,14 +1685,17 @@ private fun DiagnosticsSection(
     onSelectWindowTask: (Int) -> Unit,
     onResizeSelectedWindowTask: (ScreenMode) -> Unit,
     recentLogLines: List<String>,
+    onExportLogs: () -> Unit,
     onClearLogs: () -> Unit,
 ) {
     val context = LocalContext.current
+    val dm = context.resources.displayMetrics
     SettingInfoCard(
         title = "Información del launcher",
-        body = "ImprezaLauncher v${BuildConfig.VERSION_NAME}\n" +
+        body = "ImprezaLauncher v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\n" +
             "Paquete: ${BuildConfig.APPLICATION_ID}\n" +
             "Android API: ${Build.VERSION.SDK_INT} (${Build.MODEL})\n" +
+            "Pantalla: ${dm.widthPixels}×${dm.heightPixels} px · density=${dm.density}\n" +
             "ADB local configurado: 127.0.0.1:${settings.adbLocalPort}",
     )
     SettingInfoCard(
@@ -1479,12 +1731,8 @@ private fun DiagnosticsSection(
         onClick = { onResizeSelectedWindowTask(ScreenMode.BASE) },
     )
     SettingActionButton(
-        label = "Redimensionar tarea seleccionada · Multimedia",
+        label = "Redimensionar tarea seleccionada · Multimedia + Maps",
         onClick = { onResizeSelectedWindowTask(ScreenMode.MULTIMEDIA) },
-    )
-    SettingActionButton(
-        label = "Redimensionar tarea seleccionada · Mapa",
-        onClick = { onResizeSelectedWindowTask(ScreenMode.MAP) },
     )
     SettingActionButton(
         label = "Abrir ajustes de notificaciones (para reproductor)",
@@ -1516,6 +1764,10 @@ private fun DiagnosticsSection(
     SettingActionButton(
         label = "Volver a mostrar asistente de primer arranque",
         onClick = onReopenOnboarding,
+    )
+    SettingActionButton(
+        label = "Exportar archivo .log a Descargas (para reportar fallos)",
+        onClick = onExportLogs,
     )
     SettingInfoCard(
         title = "Registro de eventos (máx. 2 MB)",

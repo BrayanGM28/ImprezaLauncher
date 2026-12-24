@@ -122,10 +122,25 @@ object ObdCatalog {
             zone = CarZone.HOOD, epsilon = 0.8,
         ) { it[0] * 100.0 / 255.0 },
         ObdVariable(
-            id = "est_power_hp", shortName = "Pot. est.", fullName = "Potencia estimada (FB20)",
-            baseUnit = "hp", min = 0.0, max = 160.0, decimals = 0, pid = null, fast = true,
+            id = "est_power_hp", shortName = "Pot. est.", fullName = "Potencia estimada (OBDPulse)",
+            baseUnit = "hp", min = 0.0, max = 180.0, decimals = 0, pid = null, fast = true,
             zone = CarZone.HOOD, epsilon = 1.0,
         ),
+        ObdVariable(
+            id = "est_torque_nm", shortName = "Torque est.", fullName = "Torque estimado (OBDPulse)",
+            baseUnit = "Nm", min = 0.0, max = 260.0, decimals = 0, pid = null, fast = true,
+            zone = CarZone.HOOD, epsilon = 2.0,
+        ),
+        ObdVariable(
+            id = "torque_actual", shortName = "Torque %", fullName = "Torque real ECU",
+            baseUnit = "%", min = -20.0, max = 120.0, decimals = 0, pid = 0x62, bytes = 1, fast = true,
+            zone = CarZone.HOOD, epsilon = 1.0,
+        ) { it[0] - 125.0 },
+        ObdVariable(
+            id = "torque_ref", shortName = "Torque ref.", fullName = "Torque de referencia ECU",
+            baseUnit = "Nm", min = 0.0, max = 400.0, decimals = 0, pid = 0x63, bytes = 2,
+            zone = CarZone.HOOD, epsilon = 2.0,
+        ) { ab(it) },
         ObdVariable(
             id = "timing", shortName = "Avance", fullName = "Avance de encendido",
             baseUnit = "°", min = -20.0, max = 60.0, decimals = 1, pid = 0x0E, bytes = 1, fast = true,
@@ -166,51 +181,84 @@ object ObdCatalog {
     fun getOrNull(id: String): ObdVariable? = byId[id]
 
     /**
-     * Potencia estimada aproximada (hp) para Subaru FB20 2.0i (148 hp @ 6200 rpm por defecto).
-     * Usa carga × curva normalizada por RPM; si no hay carga pero sí MAF, usa factor ~1.25 hp/(g/s).
+     * Modelo de Torque (Nm) y Potencia (hp) portado directamente de OBDPulse v1.2:
+     * 1) Si la ECU reporta PID 0x62 + 0x63, calcula par y potencia reales.
+     * 2) Si no, interpola curva par/potencia desde los valores máximos de ficha técnica y carga.
+     * 3) Respaldo con MAF (1.32 hp por g/s) si no hay RPM.
      */
+    fun estimatePowerAndTorque(
+        loadPct: Double?,
+        rpm: Double?,
+        mafGps: Double?,
+        maxPowerHp: Int = 148,
+        maxPowerRpm: Int = 6200,
+        maxTorqueNm: Int = 196,
+        maxTorqueRpm: Int = 4200,
+        redlineRpm: Int = 6700,
+        nativeTorquePct: Double? = null,
+        nativeTorqueRefNm: Double? = null,
+    ): Pair<Double, Double>? {
+        if (nativeTorquePct != null && nativeTorqueRefNm != null) {
+            val nm = (nativeTorquePct / 100.0 * nativeTorqueRefNm).coerceAtLeast(0.0)
+            val hp = if (rpm != null && rpm > 100.0) nm * rpm / 7120.8 else 0.0
+            return nm.coerceIn(0.0, 2500.0) to hp.coerceIn(0.0, 1500.0)
+        }
+        if (rpm != null && rpm > 350.0) {
+            val peakHp = maxPowerHp.toDouble().coerceAtLeast(40.0)
+            val peakHpRpm = maxPowerRpm.toDouble().coerceAtLeast(1000.0)
+            val peakTorque = maxTorqueNm.toDouble().takeIf { it > 0.0 }
+                ?: (peakHp * 7120.8 / peakHpRpm)
+            val peakTorqueRpm = maxTorqueRpm.toDouble().coerceAtLeast(500.0)
+            val safeRedline = redlineRpm.toDouble().coerceAtLeast(peakHpRpm + 200.0)
+            val loadScale = ((loadPct ?: 100.0) / 100.0).coerceIn(0.0, 1.0)
+
+            val torqueCurve = when {
+                rpm < peakTorqueRpm ->
+                    peakTorque * (0.55 + 0.45 * (rpm / peakTorqueRpm).coerceIn(0.0, 1.0))
+                peakHpRpm > peakTorqueRpm && rpm <= peakHpRpm -> {
+                    val torqueAtHpPeak = peakHp * 7120.8 / peakHpRpm
+                    val progress = ((rpm - peakTorqueRpm) / (peakHpRpm - peakTorqueRpm)).coerceIn(0.0, 1.0)
+                    peakTorque + (torqueAtHpPeak - peakTorque) * progress
+                }
+                else -> {
+                    val falloffStart = maxOf(peakHpRpm, peakTorqueRpm)
+                    val progress = ((rpm - falloffStart) / (safeRedline - falloffStart).coerceAtLeast(1.0))
+                        .coerceIn(0.0, 1.0)
+                    peakTorque * (1.0 - 0.35 * progress)
+                }
+            }
+
+            val fraction = (rpm / peakHpRpm).coerceIn(0.0, 1.0)
+            val hpCurve = peakHp * (1.8 * fraction - 0.8 * fraction * fraction).coerceIn(0.0, 1.0)
+            val torqueFromHp = hpCurve * 7120.8 / rpm
+            val estimatedTorque = minOf(torqueCurve, torqueFromHp) * loadScale
+            val estimatedHp = estimatedTorque * rpm / 7120.8
+            return estimatedTorque.coerceIn(0.0, 2500.0) to estimatedHp.coerceIn(0.0, 1500.0)
+        }
+        if (mafGps != null && mafGps > 0.5) {
+            val hp = (mafGps * 1.32).coerceIn(0.0, maxPowerHp.toDouble())
+            return 0.0 to hp
+        }
+        return null
+    }
+
     fun estimatePowerHp(
         loadPct: Double?,
         rpm: Double?,
         mafGps: Double?,
         maxPowerHp: Int = 148,
-        powerCurvePercent: List<Int> = LauncherSettings.DEFAULT_OBD_POWER_CURVE_PERCENT,
-    ): Double? {
-        if (loadPct != null && rpm != null && rpm > 400.0) {
-            val rpmFactor = powerCurveFactor(rpm, powerCurvePercent)
-            return (maxPowerHp * (loadPct / 100.0) * rpmFactor).coerceIn(0.0, maxPowerHp.toDouble())
-        }
-        if (mafGps != null && mafGps > 0.5) {
-            return (mafGps * 1.25).coerceIn(0.0, maxPowerHp.toDouble())
-        }
-        return null
-    }
-
-    private fun powerCurveFactor(rpm: Double, curvePercent: List<Int>): Double {
-        val rpmPoints = LauncherSettings.DEFAULT_OBD_POWER_CURVE_RPM_POINTS
-        require(curvePercent.size == rpmPoints.size) {
-            "La curva de potencia debe tener ${rpmPoints.size} puntos"
-        }
-
-        val curve = listOf(0 to 0) + rpmPoints.zip(curvePercent)
-        val boundedRpm = rpm.coerceAtLeast(0.0)
-        for (index in 1 until curve.size) {
-            val (endRpm, endPercent) = curve[index]
-            if (boundedRpm <= endRpm) {
-                val (startRpm, startPercent) = curve[index - 1]
-                val fraction = (boundedRpm - startRpm) / (endRpm - startRpm)
-                return (startPercent + (endPercent - startPercent) * fraction) / 100.0
-            }
-        }
-
-        val lastIndex = curve.lastIndex
-        val (lastRpm, lastPercent) = curve[lastIndex]
-        val (previousRpm, previousPercent) = curve[lastIndex - 1]
-        val slope = (lastPercent - previousPercent).toDouble() / (lastRpm - previousRpm)
-        val tailFloor = minOf(0.75, lastPercent / 100.0)
-        return (lastPercent / 100.0 + (boundedRpm - lastRpm) * slope / 100.0)
-            .coerceAtLeast(tailFloor)
-    }
+        maxPowerRpm: Int = 6200,
+        maxTorqueNm: Int = 196,
+        maxTorqueRpm: Int = 4200,
+    ): Double? = estimatePowerAndTorque(
+        loadPct = loadPct,
+        rpm = rpm,
+        mafGps = mafGps,
+        maxPowerHp = maxPowerHp,
+        maxPowerRpm = maxPowerRpm,
+        maxTorqueNm = maxTorqueNm,
+        maxTorqueRpm = maxTorqueRpm,
+    )?.second
 
     /** Convierte el valor base a la unidad de visualización configurada. */
     private fun displayValue(variable: ObdVariable, rawValue: Double, settings: LauncherSettings): Pair<Double, String> =

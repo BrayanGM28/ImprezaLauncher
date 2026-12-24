@@ -131,6 +131,42 @@ object LauncherIcons {
         }
     }
 
+    val Wifi: ImageVector by lazy {
+        vector("Wifi") {
+            strokePath(1.9f) {
+                moveTo(3.2f, 9.2f)
+                quadTo(12f, 2.2f, 20.8f, 9.2f)
+            }
+            strokePath(1.9f) {
+                moveTo(6.4f, 12.6f)
+                quadTo(12f, 8.2f, 17.6f, 12.6f)
+            }
+            strokePath(1.9f) {
+                moveTo(9.4f, 15.8f)
+                quadTo(12f, 13.7f, 14.6f, 15.8f)
+            }
+            fillPath {
+                moveTo(12f, 18.8f)
+                moveToRelative(-1.4f, 0f)
+                arcToRelative(1.4f, 1.4f, 0f, true, false, 2.8f, 0f)
+                arcToRelative(1.4f, 1.4f, 0f, true, false, -2.8f, 0f)
+            }
+        }
+    }
+
+    val Bluetooth: ImageVector by lazy {
+        vector("Bluetooth") {
+            strokePath(1.9f) {
+                moveTo(6.8f, 7.2f)
+                lineTo(17.2f, 16.5f)
+                lineTo(12f, 20.8f)
+                lineTo(12f, 3.2f)
+                lineTo(17.2f, 7.5f)
+                lineTo(6.8f, 16.8f)
+            }
+        }
+    }
+
     /** Rejilla 3×3 para el botón principal Apps. */
     val AppsGrid: ImageVector by lazy {
         vector("AppsGrid") {

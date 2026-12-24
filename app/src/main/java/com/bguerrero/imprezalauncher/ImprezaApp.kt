@@ -27,15 +27,15 @@ class ImprezaApp : Application() {
     }
 
     val mediaRepository: MediaRepository by lazy {
-        MediaRepository(this)
+        MediaRepository(this, logger)
     }
 
     val obdRepository: ObdRepository by lazy {
-        ObdRepository(this)
+        ObdRepository(this, logger)
     }
 
     val windowController: WindowController by lazy {
-        DefaultWindowController(this)
+        DefaultWindowController(this, logger)
     }
 
     val connectivityRepository: ConnectivityRepository by lazy {

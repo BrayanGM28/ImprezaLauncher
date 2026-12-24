@@ -40,8 +40,8 @@ class LocalAdbClient(context: Context) {
         result.trim()
     }
 
-    suspend fun listTasks(port: Int): List<AdbTaskInfo> = withDevice(port) { device ->
-        parseTasks(runShell(device, "dumpsys activity activities"))
+    suspend fun listTasks(port: Int, log: (String) -> Unit = {}): List<AdbTaskInfo> = withDevice(port) { device ->
+        queryTasks(device, log)
     }
 
     suspend fun resizeTask(port: Int, taskId: Int, bounds: Rect): String = withDevice(port) { device ->
@@ -69,39 +69,83 @@ class LocalAdbClient(context: Context) {
         port: Int,
         targets: List<AdbResizeTarget>,
         componentResolver: (String) -> String? = { null },
+        log: (String) -> Unit = {},
     ): AdbWindowBatchResult = withDevice(port) { device ->
-        // Paso 1: asegurar que cada app se inicie en modo freeform (--windowingMode 5)
+        // Paso 1: iniciar cada app en ventana freeform (--windowingMode 5)
         for (target in targets) {
             val comp = componentResolver(target.packageName)
             val startCmd = if (comp != null) {
-                "am start -n $comp --windowingMode 5"
+                "am start -n $comp -f 0x10200000 --windowingMode 5"
             } else {
-                "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ${target.packageName} --windowingMode 5"
+                "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ${target.packageName} -f 0x10200000 --windowingMode 5"
             }
             try {
-                runShell(device, startCmd)
-            } catch (_: IOException) {
+                val startOut = runShell(device, startCmd).trim()
+                log("start ${target.packageName}: $startOut")
+            } catch (e: IOException) {
+                log("start ${target.packageName} ERR: ${e.message}")
             }
         }
-        Thread.sleep(350)
 
-        val tasks = parseTasks(runShell(device, "dumpsys activity activities"))
+        // Esperar hasta que todas las apps objetivo registren su TaskId en Android 10 (máx ~1.6 s)
+        var tasks: List<AdbTaskInfo> = emptyList()
+        val delays = listOf(450L, 500L, 650L)
+        for ((attempt, waitMs) in delays.withIndex()) {
+            Thread.sleep(waitMs)
+            tasks = queryTasks(device, if (attempt == delays.lastIndex) log else { _ -> })
+            val allFound = targets.all { target ->
+                tasks.any { it.packageName == target.packageName }
+            }
+            if (allFound) break
+        }
+
         var successfulResizes = 0
         val messages = targets.map { target ->
             val task = tasks.firstOrNull { it.packageName == target.packageName }
             if (task == null) {
+                log("task missing for ${target.packageName}; found=${tasks.joinToString { "${it.taskId}:${it.packageName}" }}")
                 "${target.packageName}: tarea no encontrada"
             } else {
                 try {
-                    resizeTask(device, task.taskId, target.bounds)
+                    val resizeOut = resizeTask(device, task.taskId, target.bounds)
                     successfulResizes++
+                    log("resize #${task.taskId} (${target.packageName}) -> ${target.bounds}: $resizeOut")
                     "${target.packageName} (#${task.taskId}): límites aplicados"
                 } catch (error: IOException) {
+                    log("resize #${task.taskId} (${target.packageName}) ERR: ${error.message}")
                     "${target.packageName} (#${task.taskId}): ${error.message ?: "falló el redimensionado"}"
                 }
             }
         }
         AdbWindowBatchResult(tasks, messages, successfulResizes)
+    }
+
+    private fun queryTasks(device: Dadb, log: (String) -> Unit): List<AdbTaskInfo> {
+        val stackOut = try {
+            runShell(device, "am stack list")
+        } catch (e: IOException) {
+            log("am stack list ERR: ${e.message}")
+            ""
+        }
+        val activitiesOut = try {
+            runShell(device, "dumpsys activity activities")
+        } catch (e: IOException) {
+            log("dumpsys activities ERR: ${e.message}")
+            ""
+        }
+        val parsed = parseTasks("$stackOut\n$activitiesOut")
+        if (parsed.isEmpty()) {
+            val sample = (stackOut.lines() + activitiesOut.lines())
+                .filter {
+                    it.contains("Task", ignoreCase = true) ||
+                        it.contains("taskId", ignoreCase = true) ||
+                        it.contains("Stack", ignoreCase = true)
+                }
+                .take(16)
+                .joinToString(" | ")
+            log("parseTasks empty; sample=$sample")
+        }
+        return parsed
     }
 
     private suspend fun <T> withDevice(port: Int, action: (Dadb) -> T): T =
@@ -175,16 +219,42 @@ class LocalAdbClient(context: Context) {
     }
 
     internal fun parseTasks(output: String): List<AdbTaskInfo> {
-        return taskBlockRegex.findAll(output).mapNotNull { match ->
-            val taskId = match.groups[1]?.value?.toIntOrNull() ?: return@mapNotNull null
-            val packageName = packageRegex.find(match.value)?.groups?.get(1)?.value.orEmpty()
-            AdbTaskInfo(taskId, packageName)
-        }.distinctBy { it.taskId }.toList()
+        val result = linkedMapOf<Int, AdbTaskInfo>()
+
+        // 1. Formato `am stack list`: `taskId=410: com.google.android.apps.maps/com.google.android.maps.MapsActivity ...`
+        for (match in stackTaskRegex.findAll(output)) {
+            val taskId = match.groups[1]?.value?.toIntOrNull() ?: continue
+            val packageName = match.groups[2]?.value.orEmpty()
+            if (packageName.isNotBlank()) {
+                result[taskId] = AdbTaskInfo(taskId, packageName)
+            }
+        }
+
+        // 2. Formato `dumpsys activity activities`: `TaskRecord{... #410 ...}` o `Task{... #410 ...}`
+        val headers = taskHeaderRegex.findAll(output).toList()
+        for ((index, match) in headers.withIndex()) {
+            val taskId = match.groups[1]?.value?.toIntOrNull() ?: continue
+            if (result.containsKey(taskId) && result[taskId]?.packageName?.isNotBlank() == true) continue
+            val blockEnd = headers.getOrNull(index + 1)?.range?.first
+                ?: (match.range.first + 500).coerceAtMost(output.length)
+            val block = output.substring(match.range.first, blockEnd)
+            val packageName = packageRegex.find(block)?.groups?.get(1)?.value
+                ?: activityPkgRegex.find(block)?.groups?.get(1)?.value
+                ?: ""
+            val existing = result[taskId]
+            if (existing == null || (existing.packageName.isBlank() && packageName.isNotBlank())) {
+                result[taskId] = AdbTaskInfo(taskId, packageName)
+            }
+        }
+
+        return result.values.toList()
     }
 
     internal companion object {
         const val ZLINK_PACKAGE = "com.zjinnova.zlink"
-        val taskBlockRegex = Regex("""Task\{[^\}]*#(\d+)[^\}]*\}""")
-        val packageRegex = Regex("""\bA=([A-Za-z0-9._]+)""")
+        val stackTaskRegex = Regex("""\btaskId=(\d+):\s*([A-Za-z0-9._]+)(?:/[^\s]*)?""")
+        val taskHeaderRegex = Regex("""Task(?:Record)?\{[^\}]*#(\d+)[^\}]*\}""")
+        val packageRegex = Regex("""\bA=(?:\d+:)?([A-Za-z0-9._]+)""")
+        val activityPkgRegex = Regex("""\b(?:realActivity|origActivity)=([A-Za-z0-9._]+)/""")
     }
 }

@@ -82,6 +82,53 @@ val DayPalette = ImprezaColorPalette(
     metalIcon = Color(0xFFE6EEF8),
 )
 
+/** Paleta inspirada en el tablero superior MFD del Subaru Impreza 2014 (negro-azul profundo + cian eléctrico). */
+val MfdNightPalette = ImprezaColorPalette(
+    isDay = false,
+    bgTop = Color(0xFF02060E),
+    bgBottom = Color(0xFF041024),
+    nebula = Color(0x550E67B8),
+    starsVisibleAlpha = 0.90f,
+    glassFill = Color(0xC2051226), // 76 %
+    glassBorder = Color(0x421EA7FF), // cian tablero MFD al 26 %
+    text = Color(0xFFF3F8FF),
+    textMuted = Color(0xFF8FB4D8),
+    textSoft = Color(0xFFC6DEF6),
+    accent = Color(0xFF1FA8FF),
+    warn = Color(0xFFFFB020),
+    crit = Color(0xFFFF5252),
+    ok = Color(0xFF3CD483),
+    gaugeTrack = Color(0xFF122847),
+    metalTop = Color(0xFF3E5068),
+    metalMid = Color(0xFF273549),
+    metalBottom = Color(0xFF161F2D),
+    metalHighlight = Color(0x8042AEFF),
+    metalIcon = Color(0xFFEBF5FF),
+)
+
+val MfdDayPalette = ImprezaColorPalette(
+    isDay = true,
+    bgTop = Color(0xFF041126),
+    bgBottom = Color(0xFF082246),
+    nebula = Color(0x4D1682DC),
+    starsVisibleAlpha = 0.16f,
+    glassFill = Color(0xBD081D3C), // 74 %
+    glassBorder = Color(0x4D2AB2FF), // cian MFD al 30 %
+    text = Color(0xFFF7FBFF),
+    textMuted = Color(0xFFA2C4E6),
+    textSoft = Color(0xFFD0E6FA),
+    accent = Color(0xFF36B8FF),
+    warn = Color(0xFFFFB020),
+    crit = Color(0xFFFF5252),
+    ok = Color(0xFF3CD483),
+    gaugeTrack = Color(0xFF173660),
+    metalTop = Color(0xFF475C78),
+    metalMid = Color(0xFF2D3E55),
+    metalBottom = Color(0xFF192434),
+    metalHighlight = Color(0x8C58BEFF),
+    metalIcon = Color(0xFFF0F7FF),
+)
+
 /**
  * Dimensiones y radios de referencia (§5 y §6).
  * Escala de referencia: 2000 × 1200 px a 320 dpi (1 dp = 2 px).

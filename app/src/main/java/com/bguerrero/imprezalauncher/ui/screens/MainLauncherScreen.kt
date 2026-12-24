@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,10 +44,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -90,8 +95,10 @@ import com.bguerrero.imprezalauncher.ui.theme.ImprezaTheme
 import com.bguerrero.imprezalauncher.ui.theme.ImprezaThemeTokens
 import com.bguerrero.imprezalauncher.ui.theme.ImprezaTypography
 import com.bguerrero.imprezalauncher.windows.WindowController
+import com.bguerrero.imprezalauncher.windows.WindowSlot
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * Pantalla principal con un único árbol de composición para los tres modos (§5 y §14).
@@ -160,6 +167,9 @@ fun MainLauncherScreen(
     var showZlinkProtectionDialog by remember { mutableStateOf(false) }
     var initialMapsApplied by remember { mutableStateOf(false) }
     var backupStatusMessage by remember { mutableStateOf<String?>(null) }
+    var availableBackupName by remember { mutableStateOf<String?>(null) }
+    var autoRestoreAttempted by remember { mutableStateOf(false) }
+    var pendingStorageAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var recentLogLines by remember { mutableStateOf(emptyList<String>()) }
     var statusToast by remember { mutableStateOf<String?>(null) }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
@@ -169,6 +179,27 @@ fun MainLauncherScreen(
             connectivityRepository.refresh()
         } else {
             statusToast = "Permite ubicación para mostrar el nombre de la red Wi-Fi"
+        }
+    }
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val action = pendingStorageAction
+        pendingStorageAction = null
+        if (granted) {
+            action?.invoke()
+        } else {
+            statusToast = "Permite almacenamiento en Descargas para respaldo y archivo .log"
+        }
+    }
+    val runWithStoragePermission: (() -> Unit) -> Unit = { action ->
+        val hasPerm = context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            action()
+        } else {
+            pendingStorageAction = action
+            storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
     }
 
@@ -289,13 +320,62 @@ fun MainLauncherScreen(
         settings.onboardingCompleted,
         settings.autoOpenMapsInBase,
     ) {
+        if (isSettingsLoaded && !settings.onboardingCompleted && !autoRestoreAttempted) {
+            autoRestoreAttempted = true
+            availableBackupName = backupManager.findLatestBackupNameInDownloads()
+            if (availableBackupName == com.bguerrero.imprezalauncher.data.BackupManager.AUTO_BACKUP_FILE_NAME) {
+                val res = backupManager.importLatestFromDownloads()
+                if (res.success) {
+                    statusToast = "Configuración restaurada automáticamente"
+                }
+            }
+        }
         if (isSettingsLoaded && settings.onboardingCompleted && settings.autoOpenMapsInBase && !initialMapsApplied) {
             initialMapsApplied = true
             triggerApplyMode(ScreenMode.BASE)
         }
     }
 
-    ImprezaTheme(isDayMode = isDayMode, glassOpacity = settings.glassOpacity) {
+    LaunchedEffect(
+        isSettingsLoaded,
+        settings,
+        maintenanceState.events.size,
+        maintenanceState.reminders,
+        maintenanceState.documents,
+    ) {
+        if (isSettingsLoaded && settings.onboardingCompleted) {
+            delay(2_000L)
+            backupManager.exportAutoBackupQuiet()
+        }
+    }
+
+    LaunchedEffect(isSettingsOpen) {
+        if (isSettingsOpen) {
+            recentLogLines = logger.readRecentLines(80)
+        }
+    }
+
+    val hostView = LocalView.current
+    val reportSlotBounds: Modifier.(WindowSlot) -> Modifier = { slot ->
+        onGloballyPositioned { coords ->
+            val rootBounds = coords.boundsInRoot()
+            val loc = IntArray(2)
+            hostView.getLocationOnScreen(loc)
+            val rect = Rect(
+                loc[0] + rootBounds.left.roundToInt(),
+                loc[1] + rootBounds.top.roundToInt(),
+                loc[0] + rootBounds.right.roundToInt(),
+                loc[1] + rootBounds.bottom.roundToInt(),
+            )
+            windowController.updateMeasuredRect(slot, rect)
+        }
+    }
+
+    ImprezaTheme(
+        isDayMode = isDayMode,
+        glassOpacity = settings.glassOpacity,
+        colorThemePreset = settings.colorThemePreset,
+    ) {
         val colors = ImprezaThemeTokens.colors
 
         Box(modifier = Modifier.fillMaxSize()) {
@@ -330,40 +410,34 @@ fun MainLauncherScreen(
                     .padding(ImprezaDimens.screenGap),
                 horizontalArrangement = Arrangement.spacedBy(ImprezaDimens.screenGap),
             ) {
-                // Columna izquierda SIEMPRE visible en los tres modos y en Ajustes
+                // Columna izquierda SIEMPRE visible en los dos modos y en Ajustes
                 LeftRail(
                     currentMode = currentMode,
                     isHomePageOneVisible = currentMode == ScreenMode.BASE && pagerState.currentPage == 0,
-                    isConnectionsActive = connectivityState.wifiConnected ||
-                        connectivityState.bluetoothDeviceNames.isNotEmpty(),
+                    isWifiConnected = connectivityState.wifiConnected,
+                    isWifiEnabled = connectivityState.wifiEnabled,
+                    isBluetoothConnected = connectivityState.bluetoothDeviceNames.isNotEmpty(),
+                    isBluetoothEnabled = connectivityState.bluetoothEnabled,
                     activeAlert = railAlert,
                     isSettingsOpen = isSettingsOpen,
-                    onHomeClick = {
-                        isSettingsOpen = false
-                        isAppDrawerOpen = false
-                        settingsInitialSection = null
-                        currentMode = ScreenMode.BASE
-                        scope.launch { pagerState.animateScrollToPage(0) }
-                    },
-                    onHomeLongClick = {
-                        isSettingsOpen = false
-                        isAppDrawerOpen = false
-                        settingsInitialSection = null
-                        currentMode = ScreenMode.BASE
-                        scope.launch { pagerState.animateScrollToPage(1) }
-                    },
                     onModeClick = {
-                        showModeMenu = true
+                        if (isSettingsOpen || isAppDrawerOpen) {
+                            isSettingsOpen = false
+                            isAppDrawerOpen = false
+                            settingsInitialSection = null
+                            currentMode = ScreenMode.BASE
+                            scope.launch { pagerState.animateScrollToPage(0) }
+                        } else {
+                            val next = currentMode.next()
+                            currentMode = next
+                            modeChangeCounter++
+                            triggerApplyMode(next)
+                        }
                     },
                     onModeLongClick = {
-                        isSettingsOpen = false
-                        isAppDrawerOpen = false
-                        val next = currentMode.next()
-                        currentMode = next
-                        modeChangeCounter++
-                        triggerApplyMode(next)
+                        showModeMenu = true
                     },
-                    onConnectionsClick = {
+                    onWifiClick = {
                         showConnectionsPanel = true
                         connectivityRepository.refresh()
                         if (
@@ -373,8 +447,19 @@ fun MainLauncherScreen(
                             locationPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
                         }
                     },
-                    onConnectionsLongClick = {
-                        showConnectionsMenu = true
+                    onWifiLongClick = {
+                        if (!openSystemActivity(context, Intent(Settings.ACTION_WIFI_SETTINGS))) {
+                            statusToast = "No se pudieron abrir las redes Wi-Fi"
+                        }
+                    },
+                    onBluetoothClick = {
+                        showConnectionsPanel = true
+                        connectivityRepository.refresh()
+                    },
+                    onBluetoothLongClick = {
+                        if (!openSystemActivity(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS))) {
+                            statusToast = "No se pudieron abrir los dispositivos Bluetooth"
+                        }
                     },
                     onAppsClick = {
                         isSettingsOpen = false
@@ -401,154 +486,15 @@ fun MainLauncherScreen(
                     onSettingsLongClick = { showSystemSettingsMenu = true },
                 )
 
-                // Área de contenido principal
+                // Área de contenido principal (mide tamaño real en píxeles para ventanas freeform)
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxHeight(),
+                        .fillMaxHeight()
+                        .reportSlotBounds(WindowSlot.CONTENT_AREA),
                 ) {
-                    when (currentMode) {
-                        ScreenMode.BASE -> {
-                            Row(
-                                modifier = Modifier.fillMaxSize(),
-                                horizontalArrangement = Arrangement.spacedBy(ImprezaDimens.screenGap),
-                            ) {
-                                WindowPlaceholderPanel(
-                                    title = settings.defaultMapApp.label,
-                                    subtitle = "Toca para abrir o ubicar en ventana",
-                                    icon = LauncherIcons.MapPin,
-                                    onClick = { triggerApplyMode(ScreenMode.BASE) },
-                                    modifier = Modifier
-                                        .weight(1000f)
-                                        .fillMaxHeight(),
-                                )
-
-                                Column(
-                                    modifier = Modifier
-                                        .weight(764f)
-                                        .fillMaxHeight(),
-                                    verticalArrangement = Arrangement.spacedBy(ImprezaDimens.screenGap),
-                                ) {
-                                    TopVehiclePanel(
-                                        pagerState = pagerState,
-                                        driverName = settings.driverName.ifBlank {
-                                            stringResource(R.string.default_driver_name)
-                                        },
-                                        clockMinuteTick = clockMinuteTick,
-                                        isObdConnected = isObdConnected,
-                                        gauges = gauges,
-                                        activeAlert = activeAlert,
-                                        showPicoYPlacaChip = hasPicoYPlacaToday,
-                                        maintenanceAlerts = maintenanceState.activeAlerts,
-                                        shortcuts = shortcuts,
-                                        onDismissAlert = { obdRepository.silenceCurrentAlert() },
-                                        onGaugeClick = { metric ->
-                                            gaugePickerIndex = settings.dialVariableIds.indexOf(metric.id)
-                                                .takeIf { it >= 0 }
-                                        },
-                                        onGaugeLongClick = {
-                                            settingsInitialSection = "VEHICLE_PANEL"
-                                            isSettingsOpen = true
-                                        },
-                                        onShortcutClick = { item ->
-                                            if (!appCatalogRepository.launchApp(item.packageName, settings)) {
-                                                statusToast = "App no instalada: ${item.label}"
-                                            }
-                                        },
-                                        onShortcutLongClick = { item ->
-                                            val idx = shortcuts.indexOfFirst { it.id == item.id }
-                                            if (idx >= 0) shortcutPickerSlot = idx
-                                        },
-                                        onOpenLauncherSettings = { isSettingsOpen = true },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .weight(612f),
-                                    )
-
-                                    MediaPlayerPanel(
-                                        media = mediaState,
-                                        onSelectSource = { src ->
-                                            mediaRepository.selectSource(src)
-                                        },
-                                        onPlayPause = { mediaRepository.playPause() },
-                                        onPrevious = { mediaRepository.skipToPrevious() },
-                                        onNext = { mediaRepository.skipToNext() },
-                                        onSeek = { sec -> mediaRepository.seekTo(sec) },
-                                        onToggleShuffle = { mediaRepository.toggleShuffle() },
-                                        onToggleRepeat = { mediaRepository.toggleRepeat() },
-                                        onExpand = {
-                                            currentMode = ScreenMode.MULTIMEDIA
-                                            modeChangeCounter++
-                                            triggerApplyMode(ScreenMode.MULTIMEDIA)
-                                        },
-                                        onExpandLongClick = {
-                                            mediaRepository.openActiveSourceApp()
-                                        },
-                                        onOpenSourceApp = {
-                                            if (!mediaRepository.launchSourceApp(mediaState.source)) {
-                                                statusToast = "App no instalada: ${mediaState.source.label}"
-                                            }
-                                        },
-                                        onGrantNotificationAccess = {
-                                            mediaRepository.openNotificationAccessSettings()
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .weight(516f),
-                                    )
-                                }
-                            }
-                        }
-
-                        ScreenMode.MULTIMEDIA -> {
-                            Row(
-                                modifier = Modifier.fillMaxSize(),
-                                horizontalArrangement = Arrangement.spacedBy(ImprezaDimens.screenGap),
-                            ) {
-                                WindowPlaceholderPanel(
-                                    title = mediaState.source.label,
-                                    subtitle = "Toca para abrir ventana multimedia",
-                                    icon = LauncherIcons.MusicNote,
-                                    onClick = { triggerApplyMode(ScreenMode.MULTIMEDIA) },
-                                    modifier = Modifier
-                                        .weight(1196f)
-                                        .fillMaxHeight(),
-                                )
-                                WindowPlaceholderPanel(
-                                    title = settings.defaultMapApp.label,
-                                    subtitle = "Toca para ubicar Maps",
-                                    icon = LauncherIcons.MapPin,
-                                    onClick = { triggerApplyMode(ScreenMode.MULTIMEDIA) },
-                                    modifier = Modifier
-                                        .weight(568f)
-                                        .fillMaxHeight(),
-                                )
-                            }
-                        }
-
-                        ScreenMode.MAP -> {
-                            WindowPlaceholderPanel(
-                                title = settings.defaultMapApp.label,
-                                subtitle = "Toca para abrir Solo Maps",
-                                icon = LauncherIcons.MapPin,
-                                onClick = { triggerApplyMode(ScreenMode.MAP) },
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-
-                        ScreenMode.SOLO_MULTIMEDIA -> {
-                            WindowPlaceholderPanel(
-                                title = mediaState.source.label,
-                                subtitle = "Toca para abrir Solo Multimedia",
-                                icon = LauncherIcons.MusicNote,
-                                onClick = { triggerApplyMode(ScreenMode.SOLO_MULTIMEDIA) },
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    }
-
-                    // Menú completo de Ajustes del launcher (13 secciones, columna visible)
                     if (isSettingsOpen) {
+                        // Ocultar la pantalla base detrás de Ajustes para evitar transparencias ilegibles
                         SettingsScreen(
                             settings = settings,
                             obdSnapshot = obdSnapshot,
@@ -575,7 +521,7 @@ fun MainLauncherScreen(
                             onCalibrateOdometerKm = { maintenanceRepository.calibrateTotalOdometer(it) },
                             onResetTripA = { maintenanceRepository.resetTripA() },
                             onResetTripB = { maintenanceRepository.resetTripB() },
-                            onAddMaintenanceEvent = { type, title, odoKm, notes, cost, fl, fr, rl, rr ->
+                            onAddMaintenanceEvent = { type, title, odoKm, notes, cost, fl, fr, rl, rr, dateMs, updateRem ->
                                 maintenanceRepository.addMaintenanceEvent(
                                     type = type,
                                     title = title,
@@ -586,11 +532,16 @@ fun MainLauncherScreen(
                                     tireFrPsi = fr,
                                     tireRlPsi = rl,
                                     tireRrPsi = rr,
+                                    dateEpochMs = dateMs,
+                                    updateMatchingReminder = updateRem,
                                 )
                             },
                             onDeleteMaintenanceEvent = { maintenanceRepository.deleteEvent(it) },
                             onToggleReminderEnabled = { rem ->
                                 maintenanceRepository.updateReminder(rem.copy(enabled = !rem.enabled))
+                            },
+                            onUpdateReminder = { rem ->
+                                maintenanceRepository.updateReminder(rem)
                             },
                             onMarkReminderDone = { maintenanceRepository.markReminderDoneNow(it) },
                             onUpdateDocumentExpiry = { docType, label, expiryMs ->
@@ -627,23 +578,35 @@ fun MainLauncherScreen(
                                 }
                             },
                             onExportBackup = {
-                                scope.launch {
-                                    val res = backupManager.exportToDownloads()
-                                    backupStatusMessage = res.message
-                                    statusToast = res.message
-                                    recentLogLines = logger.readRecentLines(80)
+                                runWithStoragePermission {
+                                    scope.launch {
+                                        val res = backupManager.exportToDownloads()
+                                        backupStatusMessage = res.message
+                                        statusToast = res.message
+                                        recentLogLines = logger.readRecentLines(80)
+                                    }
                                 }
                             },
                             onImportBackup = {
-                                scope.launch {
-                                    val res = backupManager.importLatestFromDownloads()
-                                    backupStatusMessage = res.message
-                                    statusToast = res.message
-                                    recentLogLines = logger.readRecentLines(80)
+                                runWithStoragePermission {
+                                    scope.launch {
+                                        val res = backupManager.importLatestFromDownloads()
+                                        backupStatusMessage = res.message
+                                        statusToast = res.message
+                                        recentLogLines = logger.readRecentLines(80)
+                                    }
                                 }
                             },
                             backupStatusMessage = backupStatusMessage,
                             recentLogLines = recentLogLines,
+                            onExportLogs = {
+                                runWithStoragePermission {
+                                    val (_, msg) = logger.exportToDownloads(
+                                        "Modo=${currentMode.name} · ADB=${windowLabState.adbConnected} · OBD=${obdSnapshot.connectionState.name}",
+                                    )
+                                    statusToast = msg
+                                }
+                            },
                             onClearLogs = {
                                 logger.clear()
                                 recentLogLines = emptyList()
@@ -654,6 +617,129 @@ fun MainLauncherScreen(
                             },
                             initialSection = settingsInitialSection,
                         )
+                    } else {
+                        when (currentMode) {
+                            ScreenMode.BASE -> {
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    horizontalArrangement = Arrangement.spacedBy(ImprezaDimens.screenGap),
+                                ) {
+                                    WindowPlaceholderPanel(
+                                        title = settings.defaultMapApp.label,
+                                        subtitle = "Toca para abrir o ubicar en ventana",
+                                        icon = LauncherIcons.MapPin,
+                                        onClick = { triggerApplyMode(ScreenMode.BASE) },
+                                        modifier = Modifier
+                                            .weight(1000f)
+                                            .fillMaxHeight()
+                                            .reportSlotBounds(WindowSlot.BASE_MAP),
+                                    )
+
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(764f)
+                                            .fillMaxHeight(),
+                                        verticalArrangement = Arrangement.spacedBy(ImprezaDimens.screenGap),
+                                    ) {
+                                        TopVehiclePanel(
+                                            pagerState = pagerState,
+                                            driverName = settings.driverName.ifBlank {
+                                                stringResource(R.string.default_driver_name)
+                                            },
+                                            clockMinuteTick = clockMinuteTick,
+                                            isObdConnected = isObdConnected,
+                                            gauges = gauges,
+                                            activeAlert = activeAlert,
+                                            showPicoYPlacaChip = hasPicoYPlacaToday,
+                                            maintenanceAlerts = maintenanceState.activeAlerts,
+                                            shortcuts = shortcuts,
+                                            onDismissAlert = { obdRepository.silenceCurrentAlert() },
+                                            onGaugeClick = { metric ->
+                                                gaugePickerIndex = settings.dialVariableIds.indexOf(metric.id)
+                                                    .takeIf { it >= 0 }
+                                            },
+                                            onGaugeLongClick = {
+                                                settingsInitialSection = "VEHICLE_PANEL"
+                                                isSettingsOpen = true
+                                            },
+                                            onShortcutClick = { item ->
+                                                if (!appCatalogRepository.launchApp(item.packageName, settings)) {
+                                                    statusToast = "App no instalada: ${item.label}"
+                                                }
+                                            },
+                                            onShortcutLongClick = { item ->
+                                                val idx = shortcuts.indexOfFirst { it.id == item.id }
+                                                if (idx >= 0) shortcutPickerSlot = idx
+                                            },
+                                            onOpenLauncherSettings = { isSettingsOpen = true },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(612f),
+                                        )
+
+                                        MediaPlayerPanel(
+                                            media = mediaState,
+                                            onSelectSource = { src ->
+                                                mediaRepository.selectSource(src)
+                                            },
+                                            onPlayPause = { mediaRepository.playPause() },
+                                            onPrevious = { mediaRepository.skipToPrevious() },
+                                            onNext = { mediaRepository.skipToNext() },
+                                            onSeek = { sec -> mediaRepository.seekTo(sec) },
+                                            onToggleShuffle = { mediaRepository.toggleShuffle() },
+                                            onToggleRepeat = { mediaRepository.toggleRepeat() },
+                                            onExpand = {
+                                                currentMode = ScreenMode.MULTIMEDIA
+                                                modeChangeCounter++
+                                                triggerApplyMode(ScreenMode.MULTIMEDIA)
+                                            },
+                                            onExpandLongClick = {
+                                                mediaRepository.openActiveSourceApp()
+                                            },
+                                            onOpenSourceApp = {
+                                                if (!mediaRepository.launchSourceApp(mediaState.source)) {
+                                                    statusToast = "App no instalada: ${mediaState.source.label}"
+                                                }
+                                            },
+                                            onGrantNotificationAccess = {
+                                                mediaRepository.openNotificationAccessSettings()
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(516f),
+                                        )
+                                    }
+                                }
+                            }
+
+                            ScreenMode.MULTIMEDIA -> {
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    horizontalArrangement = Arrangement.spacedBy(ImprezaDimens.screenGap),
+                                ) {
+                                    WindowPlaceholderPanel(
+                                        title = mediaState.source.label,
+                                        subtitle = "Toca para abrir ventana multimedia",
+                                        icon = LauncherIcons.MusicNote,
+                                        onClick = { triggerApplyMode(ScreenMode.MULTIMEDIA) },
+                                        modifier = Modifier
+                                            .weight(1196f)
+                                            .fillMaxHeight()
+                                            .reportSlotBounds(WindowSlot.MULTI_MEDIA),
+                                    )
+                                    WindowPlaceholderPanel(
+                                        title = settings.defaultMapApp.label,
+                                        subtitle = "Toca para ubicar Maps",
+                                        icon = LauncherIcons.MapPin,
+                                        onClick = { triggerApplyMode(ScreenMode.MULTIMEDIA) },
+                                        modifier = Modifier
+                                            .weight(568f)
+                                            .fillMaxHeight()
+                                            .reportSlotBounds(WindowSlot.MULTI_MAP),
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     // Cajón de aplicaciones (M8, columna izquierda siempre visible)
@@ -725,6 +811,19 @@ fun MainLauncherScreen(
                         OnboardingOverlay(
                             settings = settings,
                             onUpdateSettings = updateSettings,
+                            availableBackupName = availableBackupName,
+                            onRestoreBackup = {
+                                runWithStoragePermission {
+                                    scope.launch {
+                                        val res = backupManager.importLatestFromDownloads()
+                                        statusToast = res.message
+                                        if (res.success) {
+                                            forceOnboarding = false
+                                            updateSettings { it.copy(onboardingCompleted = true) }
+                                        }
+                                    }
+                                }
+                            },
                             onFinish = {
                                 forceOnboarding = false
                                 updateSettings { it.copy(onboardingCompleted = true) }
@@ -965,6 +1064,32 @@ fun MainLauncherScreen(
                                                 ),
                                             )
                                         }
+                                    }
+                                    val subShape = RoundedCornerShape(12.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .clip(subShape)
+                                            .background(Color.White.copy(alpha = 0.05f), subShape)
+                                            .border(0.75.dp, colors.glassBorder, subShape)
+                                            .clickable {
+                                                currentMode = ScreenMode.BASE
+                                                isSettingsOpen = false
+                                                isAppDrawerOpen = false
+                                                showModeMenu = false
+                                                scope.launch { pagerState.animateScrollToPage(1) }
+                                            }
+                                            .padding(horizontal = 16.dp),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        BasicText(
+                                            text = "Ir a Accesos / Ajustes del launcher",
+                                            style = ImprezaTypography.gaugeLabel.copy(
+                                                fontSize = 14.sp,
+                                                color = colors.textSoft,
+                                            ),
+                                        )
                                     }
                                 }
                             }

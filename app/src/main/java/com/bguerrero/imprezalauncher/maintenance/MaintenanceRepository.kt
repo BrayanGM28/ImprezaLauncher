@@ -224,6 +224,7 @@ class MaintenanceRepository(private val context: Context) {
         tireRlPsi: Float? = null,
         tireRrPsi: Float? = null,
         dateEpochMs: Long = System.currentTimeMillis(),
+        updateMatchingReminder: Boolean = true,
     ) {
         scope.launch {
             dao.insertEvent(
@@ -240,15 +241,17 @@ class MaintenanceRepository(private val context: Context) {
                     tireRrPsi = tireRrPsi,
                 ),
             )
-            // Actualizar recordatorio asociado si existe
-            val matching = state.value.reminders.firstOrNull { it.typeName == type.name }
-            if (matching != null) {
-                dao.updateReminder(
-                    matching.copy(
-                        lastDoneKm = odometerKm.coerceAtLeast(0.0),
-                        lastDoneEpochMs = dateEpochMs,
-                    ),
-                )
+            // Actualizar recordatorio asociado si existe y el usuario lo dejó activo
+            if (updateMatchingReminder) {
+                val matching = state.value.reminders.firstOrNull { it.typeName == type.name }
+                if (matching != null) {
+                    dao.updateReminder(
+                        matching.copy(
+                            lastDoneKm = odometerKm.coerceAtLeast(0.0),
+                            lastDoneEpochMs = dateEpochMs,
+                        ),
+                    )
+                }
             }
         }
     }
@@ -330,6 +333,22 @@ class MaintenanceRepository(private val context: Context) {
                         label = "Aceite y filtro",
                         intervalKm = 5000,
                         intervalMonths = 6,
+                        lastDoneKm = baseKm,
+                        lastDoneEpochMs = now,
+                    ),
+                    MaintenanceReminderEntity(
+                        typeName = MaintenanceType.BRAKES.name,
+                        label = "Frenos (pastillas/discos)",
+                        intervalKm = 20000,
+                        intervalMonths = 12,
+                        lastDoneKm = baseKm,
+                        lastDoneEpochMs = now,
+                    ),
+                    MaintenanceReminderEntity(
+                        typeName = MaintenanceType.AIR_FILTER.name,
+                        label = "Filtro de aire",
+                        intervalKm = 10000,
+                        intervalMonths = 12,
                         lastDoneKm = baseKm,
                         lastDoneEpochMs = now,
                     ),

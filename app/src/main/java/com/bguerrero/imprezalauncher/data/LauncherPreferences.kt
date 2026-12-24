@@ -48,6 +48,11 @@ enum class DayNightMode(val label: String) {
     ALWAYS_NIGHT("Siempre noche"),
 }
 
+enum class ColorThemePreset(val label: String) {
+    STARLINK_CLASSIC("Azul Starlink clásico (actual)"),
+    SUBARU_MFD("Azul tablero Impreza (MFD)"),
+}
+
 enum class ObdLinkMode(val label: String) {
     CLASSIC("Bluetooth clásico (SPP)"),
     BLE("Bluetooth Low Energy (BLE)"),
@@ -91,6 +96,7 @@ data class LauncherSettings(
     val defaultMapApp: MapApp = MapApp.MAPS,
 
     // 2. Apariencia
+    val colorThemePreset: ColorThemePreset = ColorThemePreset.STARLINK_CLASSIC,
     val dayNightMode: DayNightMode = DayNightMode.AUTO_SCHEDULE,
     val dayStartMinutes: Int = 6 * 60,     // 06:00
     val nightStartMinutes: Int = 18 * 60,  // 18:00
@@ -126,7 +132,9 @@ data class LauncherSettings(
     val obdDemoMode: Boolean = true,
     val transmission: TransmissionType = TransmissionType.CVT,
     val maxPowerHp: Int = 148,
-    val obdPowerCurvePercent: List<Int> = DEFAULT_OBD_POWER_CURVE_PERCENT,
+    val maxPowerRpm: Int = 6200,
+    val maxTorqueNm: Int = 196,
+    val maxTorqueRpm: Int = 4200,
 
     // 5. Accesos directos y políticas por app (M8)
     val shortcutPackages: List<String> = DEFAULT_SHORTCUT_PACKAGES,
@@ -186,6 +194,7 @@ data class LauncherSettings(
         obj.put("defaultMediaSource", defaultMediaSource.name)
         obj.put("defaultMapApp", defaultMapApp.name)
 
+        obj.put("colorThemePreset", colorThemePreset.name)
         obj.put("dayNightMode", dayNightMode.name)
         obj.put("dayStartMinutes", dayStartMinutes)
         obj.put("nightStartMinutes", nightStartMinutes)
@@ -221,9 +230,9 @@ data class LauncherSettings(
         obj.put("obdDemoMode", obdDemoMode)
         obj.put("transmission", transmission.name)
         obj.put("maxPowerHp", maxPowerHp)
-        val powerCurve = JSONArray()
-        obdPowerCurvePercent.forEach { powerCurve.put(it) }
-        obj.put("obdPowerCurvePercent", powerCurve)
+        obj.put("maxPowerRpm", maxPowerRpm)
+        obj.put("maxTorqueNm", maxTorqueNm)
+        obj.put("maxTorqueRpm", maxTorqueRpm)
 
         obj.put("reminderAdvanceDays", reminderAdvanceDays)
 
@@ -291,30 +300,6 @@ data class LauncherSettings(
             return out
         }
 
-        val DEFAULT_OBD_POWER_CURVE_RPM_POINTS = listOf(1000, 3000, 5000, 6200, 8700)
-        val DEFAULT_OBD_POWER_CURVE_PERCENT = listOf(14, 48, 86, 100, 88)
-        const val OBD_POWER_CURVE_PEAK_INDEX = 3
-
-        private fun parseObdPowerCurvePercent(
-            obj: JSONObject,
-            defaults: List<Int>,
-        ): List<Int> {
-            val array = obj.optJSONArray("obdPowerCurvePercent") ?: return defaults
-            if (array.length() != defaults.size) return defaults
-
-            val values = defaults.indices
-                .map { index -> array.optInt(index, defaults[index]).coerceIn(0, 100) }
-                .toMutableList()
-            val peakIndex = OBD_POWER_CURVE_PEAK_INDEX
-            for (index in 1..peakIndex) {
-                values[index] = values[index].coerceAtLeast(values[index - 1])
-            }
-            for (index in peakIndex + 1 until values.size) {
-                values[index] = values[index].coerceAtMost(values[index - 1])
-            }
-            return values
-        }
-
         fun fromJsonString(raw: String?): LauncherSettings {
             if (raw.isNullOrBlank()) return LauncherSettings()
             return try {
@@ -353,10 +338,6 @@ data class LauncherSettings(
                     .toFloat().coerceIn(10f, 14f)
                 val batteryHighWarn = obj.optDouble("batteryHighWarnV", defaults.batteryHighWarnV.toDouble())
                     .toFloat().coerceIn(batteryLowWarn + 0.4f, 16f)
-                val powerCurvePercent = parseObdPowerCurvePercent(
-                    obj = obj,
-                    defaults = defaults.obdPowerCurvePercent,
-                )
 
                 val shortcutsList = parseStringList(obj.optJSONArray("shortcutPackages"))
                 val hiddenSet = parseStringList(obj.optJSONArray("hiddenPackages")).toSet()
@@ -370,6 +351,7 @@ data class LauncherSettings(
                     pressureUnit = enumOrDefault(obj.optString("pressureUnit"), defaults.pressureUnit),
                     defaultMediaSource = enumOrDefault(obj.optString("defaultMediaSource"), defaults.defaultMediaSource),
                     defaultMapApp = enumOrDefault(obj.optString("defaultMapApp"), defaults.defaultMapApp),
+                    colorThemePreset = enumOrDefault(obj.optString("colorThemePreset"), defaults.colorThemePreset),
                     dayNightMode = enumOrDefault(obj.optString("dayNightMode"), defaults.dayNightMode),
                     dayStartMinutes = obj.optInt("dayStartMinutes", defaults.dayStartMinutes).coerceIn(0, 1439),
                     nightStartMinutes = obj.optInt("nightStartMinutes", defaults.nightStartMinutes).coerceIn(0, 1439),
@@ -405,7 +387,9 @@ data class LauncherSettings(
                     obdDemoMode = obj.optBoolean("obdDemoMode", defaults.obdDemoMode),
                     transmission = enumOrDefault(obj.optString("transmission"), defaults.transmission),
                     maxPowerHp = obj.optInt("maxPowerHp", defaults.maxPowerHp).coerceIn(60, 500),
-                    obdPowerCurvePercent = powerCurvePercent,
+                    maxPowerRpm = obj.optInt("maxPowerRpm", defaults.maxPowerRpm).coerceIn(2500, 9000),
+                    maxTorqueNm = obj.optInt("maxTorqueNm", defaults.maxTorqueNm).coerceIn(60, 900),
+                    maxTorqueRpm = obj.optInt("maxTorqueRpm", defaults.maxTorqueRpm).coerceIn(1500, 8000),
                     reminderAdvanceDays = obj.optInt("reminderAdvanceDays", defaults.reminderAdvanceDays),
                     odometerBaseKm = obj.optDouble("odometerBaseKm", defaults.odometerBaseKm).coerceAtLeast(0.0),
                     tripAKm = obj.optDouble("tripAKm", defaults.tripAKm).coerceAtLeast(0.0),

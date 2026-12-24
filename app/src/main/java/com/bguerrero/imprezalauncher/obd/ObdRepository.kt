@@ -13,6 +13,7 @@ import android.media.ToneGenerator
 import com.bguerrero.imprezalauncher.core.AlertSeverity
 import com.bguerrero.imprezalauncher.core.CarAlertState
 import com.bguerrero.imprezalauncher.core.CarZone
+import com.bguerrero.imprezalauncher.core.RollingLogger
 import com.bguerrero.imprezalauncher.data.LauncherSettings
 import com.bguerrero.imprezalauncher.data.ObdLinkMode
 import kotlinx.coroutines.CoroutineScope
@@ -35,7 +36,10 @@ import kotlin.math.abs
  * - Pausa polling con pantalla apagada/en segundo plano o motor apagado (RPM = 0).
  * - Alertas con histéresis (~2 unidades) y potencia estimada FB20 2.0i.
  */
-class ObdRepository(private val context: Context) : ObdDataSource {
+class ObdRepository(
+    private val context: Context,
+    private val logger: RollingLogger? = null,
+) : ObdDataSource {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val btAdapter: BluetoothAdapter? =
@@ -233,6 +237,10 @@ class ObdRepository(private val context: Context) : ObdDataSource {
                     severityByAlert.clear()
 
                     val supportedIds = buildSupportedIds(init.supportedPids)
+                    logger?.log(
+                        "OBD",
+                        "Conectado (${if (cur.obdDemoMode) "DEMO" else cur.obdAdapterMac}) proto=${init.protocol} pids=${supportedIds.size}",
+                    )
                     _snapshot.value = ObdSnapshot(
                         connectionState = ObdConnectionState.CONNECTED,
                         supportedIds = supportedIds,
@@ -247,6 +255,7 @@ class ObdRepository(private val context: Context) : ObdDataSource {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    logger?.log("OBD", "Desconectado/error: ${e.message}")
                     _snapshot.value = _snapshot.value.copy(
                         connectionState = if (cur.obdDemoMode) ObdConnectionState.DISCONNECTED else ObdConnectionState.ERROR,
                         statusMessage = e.message ?: "Error de conexión OBD",
@@ -310,8 +319,9 @@ class ObdRepository(private val context: Context) : ObdDataSource {
                 ids.add(v.id)
             }
         }
-        if (("load" in ids && "rpm" in ids) || "maf" in ids) {
+        if (("load" in ids && "rpm" in ids) || "maf" in ids || ("torque_actual" in ids && "torque_ref" in ids)) {
             ids.add("est_power_hp")
+            ids.add("est_torque_nm")
         }
         if ("maf" in ids) {
             ids.add("fuel_rate")
@@ -328,11 +338,13 @@ class ObdRepository(private val context: Context) : ObdDataSource {
 
         while (isUiVisible && activeTransport?.isOpen == true) {
             val cur = settings
-            val needMaf = "est_power_hp" in cur.dialVariableIds ||
+            val wantPowerOrTorque = "est_power_hp" in cur.dialVariableIds ||
+                "est_torque_nm" in cur.dialVariableIds
+            val needMaf = wantPowerOrTorque ||
                 "fuel_rate" in cur.dialVariableIds ||
                 "economy" in cur.dialVariableIds
             val needSpeed = "economy" in cur.dialVariableIds
-            val derivedIds = setOf("est_power_hp", "fuel_rate", "economy")
+            val derivedIds = setOf("est_power_hp", "est_torque_nm", "fuel_rate", "economy")
 
             // Solo pedir variables visibles en diales + alertas básicas de seguridad
             val desiredIds = (cur.dialVariableIds + listOf(
@@ -344,7 +356,8 @@ class ObdRepository(private val context: Context) : ObdDataSource {
                 "oil_temp",
                 "fuel_level",
             ) + (if (needMaf) listOf("maf") else emptyList()) +
-                (if (needSpeed) listOf("speed") else emptyList()))
+                (if (needSpeed) listOf("speed") else emptyList()) +
+                (if (wantPowerOrTorque) listOf("torque_actual", "torque_ref") else emptyList()))
                 .filter { it in supportedIds && it !in derivedIds }
                 .distinct()
             val dialSet = cur.dialVariableIds.toSet()
@@ -415,20 +428,35 @@ class ObdRepository(private val context: Context) : ObdDataSource {
 
             }
 
-            // Calcular potencia, consumo y rendimiento si se muestran en algún dial
-            if ("est_power_hp" in cur.dialVariableIds) {
-                val estHp = ObdCatalog.estimatePowerHp(
+            // Calcular potencia, torque, consumo y rendimiento (modelo OBDPulse v1.2)
+            if (wantPowerOrTorque) {
+                val pair = ObdCatalog.estimatePowerAndTorque(
                     loadPct = lastValues["load"],
                     rpm = lastValues["rpm"],
                     mafGps = lastValues["maf"],
                     maxPowerHp = cur.maxPowerHp,
-                    powerCurvePercent = cur.obdPowerCurvePercent,
+                    maxPowerRpm = cur.maxPowerRpm,
+                    maxTorqueNm = cur.maxTorqueNm,
+                    maxTorqueRpm = cur.maxTorqueRpm,
+                    redlineRpm = cur.rpmCrit,
+                    nativeTorquePct = lastValues["torque_actual"],
+                    nativeTorqueRefNm = lastValues["torque_ref"],
                 )
-                if (estHp != null) {
-                    val prev = lastValues["est_power_hp"]
-                    if (prev == null || abs(estHp - prev) >= 1.0) {
-                        lastValues["est_power_hp"] = estHp
-                        changed = true
+                if (pair != null) {
+                    val (estTorqueNm, estHp) = pair
+                    if ("est_power_hp" in cur.dialVariableIds) {
+                        val prevHp = lastValues["est_power_hp"]
+                        if (prevHp == null || abs(estHp - prevHp) >= 1.0) {
+                            lastValues["est_power_hp"] = estHp
+                            changed = true
+                        }
+                    }
+                    if ("est_torque_nm" in cur.dialVariableIds) {
+                        val prevNm = lastValues["est_torque_nm"]
+                        if (prevNm == null || abs(estTorqueNm - prevNm) >= 2.0) {
+                            lastValues["est_torque_nm"] = estTorqueNm
+                            changed = true
+                        }
                     }
                 }
             }

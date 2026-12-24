@@ -16,8 +16,8 @@ android {
         // targetSdk 29 evita bloqueos de Play Protect por targetSdk < 29 y es nativo en Android 10.
         // Los interruptores Wi-Fi/BT soportan fallback a ADB local cuando Android 10 bloquea la API pública.
         targetSdk 29
-        versionCode 4
-        versionName '0.3.0'
+        versionCode 5
+        versionName '0.4.0'
 
         ndk {
             // Incluye arm64-v8a y armeabi-v7a por si el firmware del radio usa userland de 32 bits
@@ -25,17 +25,31 @@ android {
         }
     }
 
+    signingConfigs {
+        persistent {
+            def ksPath = System.getenv('ANDROID_KEYSTORE_PATH')
+            if (ksPath != null && !ksPath.trim().isEmpty() && file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix ''
             minifyEnabled false
+            if (signingConfigs.persistent.storeFile != null) {
+                signingConfig signingConfigs.persistent
+            }
         }
         release {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            // Firma temporal con llave debug para pruebas locales hasta configurar keystore propio.
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.persistent.storeFile != null ? signingConfigs.persistent : signingConfigs.debug
         }
     }
 

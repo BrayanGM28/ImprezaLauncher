@@ -10,6 +10,8 @@
     <!-- Columna izquierda -->
     <string name="rail_home">Inicio</string>
     <string name="rail_mode">Modo</string>
+    <string name="rail_wifi">Wi-Fi</string>
+    <string name="rail_bluetooth">Bluetooth</string>
     <string name="rail_connections">Conexiones</string>
     <string name="rail_apps">Apps</string>
     <string name="rail_zlink">Zlink</string>

@@ -79,7 +79,9 @@ fun AppDrawerOverlay(
     }
 
     GlassPanel(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.bgTop.copy(alpha = 0.88f), RoundedCornerShape(ImprezaDimens.glassRadius)),
         cornerRadius = ImprezaDimens.glassRadius,
         showBorder = true,
     ) {
