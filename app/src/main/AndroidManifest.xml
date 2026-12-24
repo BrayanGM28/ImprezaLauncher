@@ -81,6 +81,16 @@
             android:process=":crash_report"
             android:theme="@style/Theme.ImprezaLauncher" />
 
+        <activity
+            android:name=".windows.FreeformAnchorActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:finishOnTaskLaunch="true"
+            android:noHistory="true"
+            android:resizeableActivity="true"
+            android:taskAffinity="com.bguerrero.imprezalauncher.freeform_anchor"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- Listener de notificaciones para acceder a MediaSessionManager y frecuencia FM (POR VALIDAR) -->
         <service
             android:name=".media.MediaListenerService"

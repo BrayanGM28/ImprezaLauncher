@@ -2,6 +2,7 @@ package com.bguerrero.imprezalauncher.adb
 
 import android.content.Context
 import android.graphics.Rect
+import com.bguerrero.imprezalauncher.windows.FreeformAnchorActivity
 import dadb.AdbKeyPair
 import dadb.Dadb
 import kotlinx.coroutines.Dispatchers
@@ -9,10 +10,20 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.security.GeneralSecurityException
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class AdbTaskInfo(
     val taskId: Int,
     val packageName: String,
+    val stackId: Int? = null,
+    val windowingMode: String? = null,
+)
+
+data class AdbStackInfo(
+    val stackId: Int,
+    val windowingMode: String,
+    val taskIds: List<Int>,
+    val packageNames: List<String>,
 )
 
 data class AdbResizeTarget(
@@ -44,8 +55,35 @@ class LocalAdbClient(context: Context) {
         queryTasks(device, log)
     }
 
-    suspend fun resizeTask(port: Int, taskId: Int, bounds: Rect): String = withDevice(port) { device, _ ->
-        resizeTask(device, taskId, bounds, freeformStackId = findFreeformStackId(device))
+    suspend fun resizeTask(
+        port: Int,
+        taskId: Int,
+        bounds: Rect,
+        componentResolver: (String) -> String? = { null },
+        log: (String) -> Unit = {},
+    ): String = withDevice(port) { device, _ ->
+        val (stacks, tasks) = queryStacksAndTasks(device, log)
+        val task = tasks.firstOrNull { it.taskId == taskId }
+        resizeTaskWithRescue(
+            device = device,
+            taskId = taskId,
+            packageName = task?.packageName.orEmpty(),
+            bounds = bounds,
+            initialStacks = stacks,
+            claimedStackIds = mutableSetOf(),
+            allowCleanRestart = false,
+            componentResolver = componentResolver,
+            log = log,
+        )
+    }
+
+    suspend fun setPackagePipAllowed(
+        port: Int,
+        packageName: String,
+        allowed: Boolean,
+        log: (String) -> Unit = {},
+    ): String = withDevice(port) { device, _ ->
+        setPackagePipAllowed(device, packageName, allowed, log)
     }
 
     suspend fun setWifiEnabled(port: Int, enabled: Boolean): String = withDevice(port) { device, _ ->
@@ -68,17 +106,19 @@ class LocalAdbClient(context: Context) {
     suspend fun applyWindowLayouts(
         port: Int,
         targets: List<AdbResizeTarget>,
+        blockMapsPip: Boolean = true,
         componentResolver: (String) -> String? = { null },
         log: (String) -> Unit = {},
     ): AdbWindowBatchResult = withDevice(port) { device, _ ->
-        // Paso 1: iniciar cada app en ventana freeform (--windowingMode 5)
+        ensureFreeformSupport(device, log)
+        if (blockMapsPip && targets.any { it.packageName == MAPS_PACKAGE }) {
+            setPackagePipAllowed(device, MAPS_PACKAGE, allowed = false, log = log)
+        }
+
+        // Paso 1: iniciar cada app solicitando ventana freeform (--windowingMode 5)
         for (target in targets) {
             val comp = componentResolver(target.packageName)
-            val startCmd = if (comp != null) {
-                "am start -n $comp -f 0x10200000 --windowingMode 5"
-            } else {
-                "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ${target.packageName} -f 0x10200000 --windowingMode 5"
-            }
+            val startCmd = buildStartCommand(target.packageName, comp, stopFirst = false)
             try {
                 val startOut = runShell(device, startCmd).trim()
                 log("start ${target.packageName}: $startOut")
@@ -87,21 +127,22 @@ class LocalAdbClient(context: Context) {
             }
         }
 
-        // Esperar hasta que todas las apps objetivo registren su TaskId en Android 10 (máx ~1.6 s)
+        // Esperar hasta que todas las apps objetivo registren su TaskId en Android 10 (máx ~1.5 s)
+        var stacks: List<AdbStackInfo> = emptyList()
         var tasks: List<AdbTaskInfo> = emptyList()
-        var freeformStackId: Int? = null
-        val delays = listOf(450L, 500L, 650L)
+        val delays = listOf(400L, 450L, 600L)
         for ((attempt, waitMs) in delays.withIndex()) {
             Thread.sleep(waitMs)
-            val stackOut = runCatching { runShell(device, "am stack list") }.getOrDefault("")
-            freeformStackId = freeformStackId ?: parseFreeformStackId(stackOut)
-            tasks = queryTasks(device, if (attempt == delays.lastIndex) log else { _ -> }, stackOut)
+            val pair = queryStacksAndTasks(device, if (attempt == delays.lastIndex) log else { _ -> })
+            stacks = pair.first
+            tasks = pair.second
             val allFound = targets.all { target ->
                 tasks.any { it.packageName == target.packageName }
             }
             if (allFound) break
         }
 
+        val claimedStackIds = mutableSetOf<Int>()
         var successfulResizes = 0
         val messages = targets.map { target ->
             val task = tasks.firstOrNull { it.packageName == target.packageName }
@@ -110,7 +151,21 @@ class LocalAdbClient(context: Context) {
                 "${target.packageName}: tarea no encontrada"
             } else {
                 try {
-                    val resizeOut = resizeTask(device, task.taskId, target.bounds, freeformStackId, log)
+                    val resizeOut = resizeTaskWithRescue(
+                        device = device,
+                        taskId = task.taskId,
+                        packageName = target.packageName,
+                        bounds = target.bounds,
+                        initialStacks = stacks,
+                        claimedStackIds = claimedStackIds,
+                        allowCleanRestart = true,
+                        componentResolver = componentResolver,
+                        log = log,
+                    )
+                    val refreshed = queryStacksAndTasks(device) { _ -> }
+                    stacks = refreshed.first
+                    tasks = refreshed.second
+                    tasks.firstOrNull { it.packageName == target.packageName }?.stackId?.let { claimedStackIds.add(it) }
                     successfulResizes++
                     log("resize #${task.taskId} (${target.packageName}) -> ${target.bounds}: $resizeOut")
                     "${target.packageName} (#${task.taskId}): límites aplicados"
@@ -123,17 +178,51 @@ class LocalAdbClient(context: Context) {
         AdbWindowBatchResult(tasks, messages, successfulResizes)
     }
 
-    private fun findFreeformStackId(device: Dadb): Int? {
-        val stackOut = runCatching { runShell(device, "am stack list") }.getOrDefault("")
-        return parseFreeformStackId(stackOut)
+    private fun buildStartCommand(packageName: String, component: String?, stopFirst: Boolean): String {
+        val stopFlag = if (stopFirst) "-S " else ""
+        return if (component != null) {
+            "am start $stopFlag-n $component -f 0x10200000 --windowingMode 5"
+        } else {
+            "am start $stopFlag-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $packageName -f 0x10200000 --windowingMode 5"
+        }
     }
 
-    private fun queryTasks(
+    private fun ensureFreeformSupport(device: Dadb, log: (String) -> Unit) {
+        if (!freeformGlobalsEnsured.compareAndSet(false, true)) return
+        runCatching { runShell(device, "settings put global enable_freeform_support 1") }
+            .onFailure { log("enable_freeform_support warn: ${it.message}") }
+        runCatching { runShell(device, "settings put global force_resizable_activities 1") }
+            .onFailure { log("force_resizable_activities warn: ${it.message}") }
+    }
+
+    private fun setPackagePipAllowed(
+        device: Dadb,
+        packageName: String,
+        allowed: Boolean,
+        log: (String) -> Unit,
+    ): String {
+        val mode = if (allowed) "allow" else "ignore"
+        val primary = runCatching { runCheckedShell(device, "appops set $packageName PICTURE_IN_PICTURE $mode") }
+        if (primary.isSuccess) {
+            log("PiP $packageName -> $mode")
+            return primary.getOrDefault("PiP $packageName -> $mode")
+        }
+        val alt = runCatching { runCheckedShell(device, "appops set $packageName android:picture_in_picture $mode") }
+        return if (alt.isSuccess) {
+            log("PiP(alt) $packageName -> $mode")
+            alt.getOrDefault("PiP $packageName -> $mode")
+        } else {
+            val msg = "PiP $packageName ($mode) warn: ${primary.exceptionOrNull()?.message}"
+            log(msg)
+            msg
+        }
+    }
+
+    private fun queryStacksAndTasks(
         device: Dadb,
         log: (String) -> Unit,
-        preloadedStackOut: String? = null,
-    ): List<AdbTaskInfo> {
-        val stackOut = preloadedStackOut ?: try {
+    ): Pair<List<AdbStackInfo>, List<AdbTaskInfo>> {
+        val stackOut = try {
             runShell(device, "am stack list")
         } catch (e: IOException) {
             log("am stack list ERR: ${e.message}")
@@ -145,8 +234,10 @@ class LocalAdbClient(context: Context) {
             log("dumpsys activities ERR: ${e.message}")
             ""
         }
-        val parsed = parseTasks("$stackOut\n$activitiesOut")
-        if (parsed.isEmpty()) {
+        val combined = "$stackOut\n$activitiesOut"
+        val stacks = parseStacks(combined)
+        val tasks = parseTasks(combined, stacks)
+        if (tasks.isEmpty()) {
             val sample = (stackOut.lines() + activitiesOut.lines())
                 .filter {
                     it.contains("Task", ignoreCase = true) ||
@@ -157,8 +248,13 @@ class LocalAdbClient(context: Context) {
                 .joinToString(" | ")
             log("parseTasks empty; sample=$sample")
         }
-        return parsed
+        return stacks to tasks
     }
+
+    private fun queryTasks(
+        device: Dadb,
+        log: (String) -> Unit,
+    ): List<AdbTaskInfo> = queryStacksAndTasks(device, log).second
 
     private suspend fun <T> withDevice(port: Int, action: (Dadb, Int) -> T): T =
         withContext(Dispatchers.IO) {
@@ -223,12 +319,16 @@ class LocalAdbClient(context: Context) {
         return output.ifBlank { "Comando aplicado" }
     }
 
-    private fun resizeTask(
+    private fun resizeTaskWithRescue(
         device: Dadb,
         taskId: Int,
+        packageName: String,
         bounds: Rect,
-        freeformStackId: Int? = null,
-        log: (String) -> Unit = {},
+        initialStacks: List<AdbStackInfo>,
+        claimedStackIds: MutableSet<Int>,
+        allowCleanRestart: Boolean,
+        componentResolver: (String) -> String?,
+        log: (String) -> Unit,
     ): String {
         require(taskId > 0) { "ID de tarea inválido" }
         require(bounds.left >= 0 && bounds.top >= 0) { "Los límites no pueden ser negativos" }
@@ -236,88 +336,340 @@ class LocalAdbClient(context: Context) {
             "El rectángulo de la ventana no es válido"
         }
 
-        // En Android 10 (ActivityManagerShellCommand.getBounds), `am task resize` recibe 4 enteros separados por espacio
         val boundsArgs = "${bounds.left} ${bounds.top} ${bounds.right} ${bounds.bottom}"
         val cmd = "am task resize $taskId $boundsArgs"
-        return try {
-            val output = runShell(device, cmd)
-            if (output.contains("Error:", ignoreCase = true) ||
-                output.contains("Exception", ignoreCase = true)
-            ) {
-                throw IOException(output.trim())
-            }
-            output.trim().ifBlank { "Redimensionada a $boundsArgs" }
-        } catch (firstErr: IOException) {
-            // Plan B: habilitar redimensionado de la tarea o moverla al stack freeform existente
-            log("resize retry for #$taskId (${firstErr.message?.take(120)})")
-            runCatching { runShell(device, "am task resizeable $taskId 3") }
-            if (freeformStackId != null && freeformStackId > 0) {
-                runCatching {
-                    val mv = runShell(device, "am stack move-task $taskId $freeformStackId true")
-                    log("move-task #$taskId -> stack $freeformStackId: ${mv.trim()}")
+
+        val taskStack = initialStacks.firstOrNull { taskId in it.taskIds }
+        val needsDedicatedStackMove = taskStack != null && (
+            taskStack.windowingMode in NON_FREEFORM_MODES ||
+                (taskStack.windowingMode == "freeform" && taskStack.stackId in claimedStackIds)
+            )
+
+        if (!needsDedicatedStackMove) {
+            runCatching { executeResizeCommand(device, cmd, boundsArgs) }
+                .onSuccess { return it }
+                .onFailure { firstErr ->
+                    log("resize primary failed for #$taskId (mode=${taskStack?.windowingMode}, stack=${taskStack?.stackId}): ${firstErr.message?.take(140)}")
                 }
-            }
-            val retryOut = runShell(device, cmd)
-            if (retryOut.contains("Error:", ignoreCase = true) ||
-                retryOut.contains("Exception", ignoreCase = true)
-            ) {
-                throw IOException(retryOut.trim())
-            }
-            retryOut.trim().ifBlank { "Redimensionada a $boundsArgs" }
+        } else {
+            log("task #$taskId ($packageName) is in ${taskStack?.windowingMode} stack #${taskStack?.stackId}; moving to dedicated freeform stack")
         }
+
+        // Plan B: habilitar resizeable y mover la tarea a un stack freeform dedicado (sin matar ruta activa)
+        runCatching { runShell(device, "am task resizeable $taskId 2") }
+        val targetStackId = acquireDedicatedFreeformStackId(
+            device = device,
+            taskId = taskId,
+            stacksBefore = initialStacks,
+            claimedStackIds = claimedStackIds,
+            log = log,
+        )
+        if (targetStackId != null) {
+            runCatching {
+                val mv = runShell(device, "am stack move-task $taskId $targetStackId true")
+                log("move-task #$taskId -> stack $targetStackId: ${mv.trim().ifBlank { "OK" }}")
+            }.onFailure { mvErr ->
+                log("move-task #$taskId -> stack $targetStackId ERR: ${mvErr.message}")
+            }
+            finishAnchorActivity(device)
+            Thread.sleep(220L)
+            claimedStackIds.add(targetStackId)
+        } else {
+            finishAnchorActivity(device)
+        }
+
+        val afterMove = runCatching { executeResizeCommand(device, cmd, boundsArgs) }
+        if (afterMove.isSuccess) return afterMove.getOrThrow()
+
+        val afterMoveErr = afterMove.exceptionOrNull()
+        val liveStacks = queryStacksAndTasks(device) { _ -> }.first
+        log("stacks after move-task attempt: ${liveStacks.joinToString { "#${it.stackId}(${it.windowingMode}):tasks=${it.taskIds}" }}")
+
+        // Plan C: para apps no críticas de navegación (p.ej. YouTube Music fija en stack fullscreen),
+        // reiniciar limpiamente en modo freeform (-S) si Android 10 rechazó el move-task
+        if (allowCleanRestart && packageName.isNotBlank() && packageName != MAPS_PACKAGE) {
+            val comp = componentResolver(packageName)
+            log("Plan C clean freeform restart for $packageName (reason=${afterMoveErr?.message?.take(100)})")
+            val restartCmd = buildStartCommand(packageName, comp, stopFirst = true)
+            runCatching {
+                val out = runShell(device, restartCmd).trim()
+                log("restart -S $packageName: $out")
+            }
+            var restartedTaskId: Int? = null
+            for (waitMs in listOf(550L, 500L)) {
+                Thread.sleep(waitMs)
+                val (_, freshTasks) = queryStacksAndTasks(device) { _ -> }
+                restartedTaskId = freshTasks.firstOrNull { it.packageName == packageName }?.taskId
+                if (restartedTaskId != null && restartedTaskId != taskId) break
+            }
+            val finalId = restartedTaskId ?: taskId
+            return executeResizeCommand(device, "am task resize $finalId $boundsArgs", boundsArgs)
+        }
+
+        throw (afterMoveErr as? IOException ?: IOException(afterMoveErr?.message ?: "No se pudo redimensionar #$taskId"))
     }
 
-    internal fun parseFreeformStackId(stackOutput: String): Int? {
-        for (line in stackOutput.lines()) {
-            if (!line.contains("Stack id=", ignoreCase = true)) continue
-            if (line.contains("freeform", ignoreCase = true) ||
-                line.contains("windowingMode=5", ignoreCase = true)
-            ) {
-                val id = stackIdRegex.find(line)?.groups?.get(1)?.value?.toIntOrNull()
-                if (id != null) return id
-            }
+    private fun executeResizeCommand(device: Dadb, cmd: String, boundsArgs: String): String {
+        val output = runShell(device, cmd)
+        if (output.contains("Error:", ignoreCase = true) ||
+            output.contains("Exception", ignoreCase = true)
+        ) {
+            throw IOException(output.trim())
         }
-        return null
+        return output.trim().ifBlank { "Redimensionada a $boundsArgs" }
     }
 
-    internal fun parseTasks(output: String): List<AdbTaskInfo> {
-        val result = linkedMapOf<Int, AdbTaskInfo>()
+    private fun acquireDedicatedFreeformStackId(
+        device: Dadb,
+        taskId: Int,
+        stacksBefore: List<AdbStackInfo>,
+        claimedStackIds: Set<Int>,
+        log: (String) -> Unit,
+    ): Int? {
+        val existingFree = stacksBefore.firstOrNull { stack ->
+            stack.windowingMode == "freeform" &&
+                stack.stackId !in claimedStackIds &&
+                (stack.taskIds.isEmpty() || stack.taskIds == listOf(taskId))
+        }
+        if (existingFree != null) return existingFree.stackId
 
-        // 1. Formato `am stack list`: `taskId=410: com.google.android.apps.maps/com.google.android.maps.MapsActivity ...`
-        for (match in stackTaskRegex.findAll(output)) {
-            val taskId = match.groups[1]?.value?.toIntOrNull() ?: continue
-            val packageName = match.groups[2]?.value.orEmpty()
-            if (packageName.isNotBlank()) {
-                result[taskId] = AdbTaskInfo(taskId, packageName)
-            }
+        val knownIds = stacksBefore.map { it.stackId }.toSet()
+        val anchorCmd = "am start -n $ANCHOR_COMPONENT -f 0x18000000 --windowingMode 5"
+        runCatching {
+            val out = runShell(device, anchorCmd).trim()
+            log("anchor start: $out")
+        }.onFailure { err ->
+            log("anchor start ERR: ${err.message}")
+            return parseFreeformStackId(stacksBefore, claimedStackIds)
         }
 
-        // 2. Formato `dumpsys activity activities`: `TaskRecord{... #410 ...}` o `Task{... #410 ...}`
-        val headers = taskHeaderRegex.findAll(output).toList()
-        for ((index, match) in headers.withIndex()) {
-            val taskId = match.groups[1]?.value?.toIntOrNull() ?: continue
-            if (result.containsKey(taskId) && result[taskId]?.packageName?.isNotBlank() == true) continue
-            val blockEnd = headers.getOrNull(index + 1)?.range?.first
-                ?: (match.range.first + 500).coerceAtMost(output.length)
-            val block = output.substring(match.range.first, blockEnd)
-            val packageName = packageRegex.find(block)?.groups?.get(1)?.value
-                ?: activityPkgRegex.find(block)?.groups?.get(1)?.value
-                ?: ""
-            val existing = result[taskId]
-            if (existing == null || (existing.packageName.isBlank() && packageName.isNotBlank())) {
-                result[taskId] = AdbTaskInfo(taskId, packageName)
+        for (waitMs in listOf(160L, 180L, 220L, 260L)) {
+            Thread.sleep(waitMs)
+            val (liveStacks, _) = queryStacksAndTasks(device) { _ -> }
+            val byPkg = liveStacks.firstOrNull { stack ->
+                stack.windowingMode == "freeform" &&
+                    stack.stackId !in claimedStackIds &&
+                    stack.stackId !in knownIds &&
+                    stack.packageNames.any { it == LAUNCHER_PACKAGE }
             }
-        }
+            if (byPkg != null) return byPkg.stackId
 
-        return result.values.toList()
+            val newFree = liveStacks.firstOrNull { stack ->
+                stack.windowingMode == "freeform" &&
+                    stack.stackId !in knownIds &&
+                    stack.stackId !in claimedStackIds
+            }
+            if (newFree != null) return newFree.stackId
+        }
+        return parseFreeformStackId(queryStacksAndTasks(device) { _ -> }.first, claimedStackIds)
+    }
+
+    private fun finishAnchorActivity(device: Dadb) {
+        runCatching {
+            runShell(device, "am broadcast -a ${FreeformAnchorActivity.ACTION_FINISH_ANCHOR} -p $LAUNCHER_PACKAGE")
+        }
     }
 
     internal companion object {
         const val ZLINK_PACKAGE = "com.zjinnova.zlink"
+        const val MAPS_PACKAGE = "com.google.android.apps.maps"
+        const val LAUNCHER_PACKAGE = "com.bguerrero.imprezalauncher"
+        const val ANCHOR_COMPONENT = "$LAUNCHER_PACKAGE/.windows.FreeformAnchorActivity"
+        private val NON_FREEFORM_MODES = setOf("fullscreen", "pinned", "split-screen-primary", "split-screen-secondary")
+        private val freeformGlobalsEnsured = AtomicBoolean(false)
+
         val stackIdRegex = Regex("""\bStack id=(\d+)""")
+        val dumpsysStackHeaderRegex = Regex("""\bStack #(\d+):""")
+        val mWindowingModeRegex = Regex("""\bmWindowingMode=([A-Za-z0-9_-]+)""")
+        val dumpsysModeRegex = Regex("""\bmode=([A-Za-z0-9_-]+)""")
+        val numericWindowingModeRegex = Regex("""\bwindowingMode=(\d+)""")
         val stackTaskRegex = Regex("""\btaskId=(\d+):\s*([A-Za-z0-9._]+)(?:/[^\s]*)?""")
         val taskHeaderRegex = Regex("""Task(?:Record)?\{[^\}]*#(\d+)[^\}]*\}""")
+        val taskStackIdRegex = Regex("""\bStackId=(\d+)""")
         val packageRegex = Regex("""\bA=(?:\d+:)?([A-Za-z0-9._]+)""")
+        val intentPkgRegex = Regex("""\bI=([A-Za-z0-9._]+)/""")
         val activityPkgRegex = Regex("""\b(?:realActivity|origActivity)=([A-Za-z0-9._]+)/""")
+
+        internal fun parseFreeformStackId(
+            stacks: List<AdbStackInfo>,
+            excludedIds: Set<Int> = emptySet(),
+        ): Int? {
+            return stacks.firstOrNull {
+                it.windowingMode == "freeform" && it.stackId !in excludedIds
+            }?.stackId
+        }
+
+        internal fun parseFreeformStackId(stackOutput: String): Int? =
+            parseFreeformStackId(parseStacks(stackOutput))
+
+        internal fun parseStacks(output: String): List<AdbStackInfo> {
+            val merged = linkedMapOf<Int, MutableStackAccumulator>()
+            var current: MutableStackAccumulator? = null
+
+            fun flushCurrent() {
+                val acc = current ?: return
+                val target = merged.getOrPut(acc.stackId) { MutableStackAccumulator(acc.stackId) }
+                target.mergeMode(acc.windowingMode)
+                target.taskIds.addAll(acc.taskIds)
+                target.packageNames.addAll(acc.packageNames)
+                current = null
+            }
+
+            for (rawLine in output.lines()) {
+                val line = rawLine.trim()
+                if (line.startsWith("ACTIVITY MANAGER") || line.startsWith("Display #")) {
+                    flushCurrent()
+                    continue
+                }
+
+                val dumpsysMatch = dumpsysStackHeaderRegex.find(line)
+                if (dumpsysMatch != null) {
+                    flushCurrent()
+                    val id = dumpsysMatch.groups[1]?.value?.toIntOrNull()
+                    if (id != null) {
+                        val acc = MutableStackAccumulator(id)
+                        acc.mergeMode(extractWindowingModeFromLine(line))
+                        current = acc
+                    }
+                    continue
+                }
+
+                val stackListMatch = stackIdRegex.find(line)
+                if (stackListMatch != null) {
+                    flushCurrent()
+                    val id = stackListMatch.groups[1]?.value?.toIntOrNull()
+                    if (id != null) {
+                        val acc = MutableStackAccumulator(id)
+                        acc.mergeMode(extractWindowingModeFromLine(line))
+                        current = acc
+                    }
+                    continue
+                }
+
+                val acc = current ?: continue
+                val detectedMode = extractWindowingModeFromLine(line)
+                if (detectedMode != "unknown") {
+                    acc.mergeMode(detectedMode)
+                }
+                for (m in stackTaskRegex.findAll(line)) {
+                    m.groups[1]?.value?.toIntOrNull()?.let { acc.taskIds.add(it) }
+                    m.groups[2]?.value?.takeIf { it.isNotBlank() }?.let { acc.packageNames.add(it) }
+                }
+                for (m in taskHeaderRegex.findAll(line)) {
+                    m.groups[1]?.value?.toIntOrNull()?.let { acc.taskIds.add(it) }
+                }
+                packageRegex.find(line)?.groups?.get(1)?.value?.takeIf { it.isNotBlank() }?.let {
+                    acc.packageNames.add(it)
+                }
+                intentPkgRegex.find(line)?.groups?.get(1)?.value?.takeIf { it.isNotBlank() }?.let {
+                    acc.packageNames.add(it)
+                }
+                activityPkgRegex.find(line)?.groups?.get(1)?.value?.takeIf { it.isNotBlank() }?.let {
+                    acc.packageNames.add(it)
+                }
+            }
+            flushCurrent()
+
+            return merged.values.map {
+                AdbStackInfo(
+                    stackId = it.stackId,
+                    windowingMode = it.windowingMode,
+                    taskIds = it.taskIds.toList(),
+                    packageNames = it.packageNames.toList(),
+                )
+            }
+        }
+
+        internal fun parseTasks(
+            output: String,
+            precomputedStacks: List<AdbStackInfo>? = null,
+        ): List<AdbTaskInfo> {
+            val stacks = precomputedStacks ?: parseStacks(output)
+            val stackByTaskId = mutableMapOf<Int, AdbStackInfo>()
+            for (stack in stacks) {
+                for (tid in stack.taskIds) {
+                    stackByTaskId[tid] = stack
+                }
+            }
+            val modeByStackId = stacks.associate { it.stackId to it.windowingMode }
+            val result = linkedMapOf<Int, AdbTaskInfo>()
+
+            // 1. Formato `am stack list`: `taskId=410: com.google.android.apps.maps/com.google.android.maps.MapsActivity ...`
+            for (match in stackTaskRegex.findAll(output)) {
+                val taskId = match.groups[1]?.value?.toIntOrNull() ?: continue
+                val packageName = match.groups[2]?.value.orEmpty()
+                val stack = stackByTaskId[taskId]
+                if (packageName.isNotBlank()) {
+                    result[taskId] = AdbTaskInfo(
+                        taskId = taskId,
+                        packageName = packageName,
+                        stackId = stack?.stackId,
+                        windowingMode = stack?.windowingMode,
+                    )
+                }
+            }
+
+            // 2. Formato `dumpsys activity activities`: `TaskRecord{... #410 ... StackId=351}` o `Task{... #410 ...}`
+            val headers = taskHeaderRegex.findAll(output).toList()
+            for ((index, match) in headers.withIndex()) {
+                val taskId = match.groups[1]?.value?.toIntOrNull() ?: continue
+                val blockEnd = headers.getOrNull(index + 1)?.range?.first
+                    ?: (match.range.first + 500).coerceAtMost(output.length)
+                val block = output.substring(match.range.first, blockEnd)
+                val headerStackId = taskStackIdRegex.find(match.value)?.groups?.get(1)?.value?.toIntOrNull()
+                    ?: stackByTaskId[taskId]?.stackId
+                val mode = headerStackId?.let { modeByStackId[it] } ?: stackByTaskId[taskId]?.windowingMode
+                val packageName = packageRegex.find(block)?.groups?.get(1)?.value
+                    ?: intentPkgRegex.find(block)?.groups?.get(1)?.value
+                    ?: activityPkgRegex.find(block)?.groups?.get(1)?.value
+                    ?: ""
+                val existing = result[taskId]
+                if (existing == null ||
+                    (existing.packageName.isBlank() && packageName.isNotBlank()) ||
+                    (existing.stackId == null && headerStackId != null)
+                ) {
+                    result[taskId] = AdbTaskInfo(
+                        taskId = taskId,
+                        packageName = packageName.ifBlank { existing?.packageName.orEmpty() },
+                        stackId = headerStackId ?: existing?.stackId,
+                        windowingMode = mode ?: existing?.windowingMode,
+                    )
+                }
+            }
+
+            return result.values.toList()
+        }
+
+        private fun extractWindowingModeFromLine(line: String): String {
+            val mWindowMode = mWindowingModeRegex.find(line)?.groups?.get(1)?.value?.lowercase()
+            if (mWindowMode != null && mWindowMode != "undefined") return mWindowMode
+            val modeMatch = dumpsysModeRegex.find(line)?.groups?.get(1)?.value?.lowercase()
+            if (modeMatch != null && modeMatch != "undefined") return modeMatch
+            val numMatch = numericWindowingModeRegex.find(line)?.groups?.get(1)?.value
+            when (numMatch) {
+                "5" -> return "freeform"
+                "2" -> return "pinned"
+                "1" -> return "fullscreen"
+            }
+            return when {
+                line.contains("freeform", ignoreCase = true) -> "freeform"
+                line.contains("pinned", ignoreCase = true) -> "pinned"
+                line.contains("fullscreen", ignoreCase = true) -> "fullscreen"
+                else -> "unknown"
+            }
+        }
+
+        private class MutableStackAccumulator(val stackId: Int) {
+            var windowingMode: String = "unknown"
+            val taskIds = linkedSetOf<Int>()
+            val packageNames = linkedSetOf<String>()
+
+            fun mergeMode(candidate: String) {
+                if (candidate == "unknown") return
+                if (windowingMode == "unknown" || candidate == "freeform" || candidate == "pinned") {
+                    windowingMode = candidate
+                }
+            }
+        }
     }
 }

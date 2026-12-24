@@ -148,6 +148,7 @@ fun SettingsScreen(
     onRefreshWindowTasks: () -> Unit,
     onSelectWindowTask: (Int) -> Unit,
     onResizeSelectedWindowTask: (ScreenMode) -> Unit,
+    onRestoreMapsPip: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     backupStatusMessage: String?,
@@ -355,6 +356,7 @@ fun SettingsScreen(
                             onRefreshWindowTasks = onRefreshWindowTasks,
                             onSelectWindowTask = onSelectWindowTask,
                             onResizeSelectedWindowTask = onResizeSelectedWindowTask,
+                            onRestoreMapsPip = onRestoreMapsPip,
                             recentLogLines = recentLogLines,
                             onExportLogs = onExportLogs,
                             onClearLogs = onClearLogs,
@@ -1554,6 +1556,11 @@ private fun WindowsSection(
         checked = settings.autoOpenMapsInBase,
         onToggle = { onUpdate { it.copy(autoOpenMapsInBase = !it.autoOpenMapsInBase) } },
     )
+    SettingToggleRow(
+        label = "Evitar mini-ventana PiP de Maps al cambiar de pantalla",
+        checked = settings.blockMapsPipInWindows,
+        onToggle = { onUpdate { it.copy(blockMapsPipInWindows = !it.blockMapsPipInWindows) } },
+    )
     SettingStepperRow(
         label = "Desfase borde superior (px)",
         valueText = "${settings.windowOffsetTopPx} px",
@@ -1684,6 +1691,7 @@ private fun DiagnosticsSection(
     onRefreshWindowTasks: () -> Unit,
     onSelectWindowTask: (Int) -> Unit,
     onResizeSelectedWindowTask: (ScreenMode) -> Unit,
+    onRestoreMapsPip: () -> Unit,
     recentLogLines: List<String>,
     onExportLogs: () -> Unit,
     onClearLogs: () -> Unit,
@@ -1733,6 +1741,10 @@ private fun DiagnosticsSection(
     SettingActionButton(
         label = "Redimensionar tarea seleccionada · Multimedia + Maps",
         onClick = { onResizeSelectedWindowTask(ScreenMode.MULTIMEDIA) },
+    )
+    SettingActionButton(
+        label = "Restaurar mini-ventana PiP normal en Google Maps",
+        onClick = onRestoreMapsPip,
     )
     SettingActionButton(
         label = "Abrir ajustes de notificaciones (para reproductor)",

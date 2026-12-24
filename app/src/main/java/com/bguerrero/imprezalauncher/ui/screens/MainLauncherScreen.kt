@@ -595,6 +595,12 @@ fun MainLauncherScreen(
                                     if (!result.success) statusToast = result.message
                                 }
                             },
+                            onRestoreMapsPip = {
+                                scope.launch {
+                                    val result = windowController.setMapsPipAllowed(settings.adbLocalPort, true)
+                                    statusToast = result.message
+                                }
+                            },
                             onExportBackup = {
                                 runWithStoragePermission {
                                     scope.launch {

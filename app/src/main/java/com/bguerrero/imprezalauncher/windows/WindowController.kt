@@ -1,6 +1,5 @@
 package com.bguerrero.imprezalauncher.windows
 
-import android.app.ActivityOptions
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.graphics.Rect
@@ -57,6 +56,7 @@ interface WindowController {
         mapPackage: String,
         mediaPackage: String,
     ): WindowOperationResult
+    suspend fun setMapsPipAllowed(port: Int, allowed: Boolean): WindowOperationResult
     suspend fun applyMode(
         mode: ScreenMode,
         settings: LauncherSettings,
@@ -179,7 +179,15 @@ class DefaultWindowController(
 
         _labState.value = _labState.value.copy(isBusy = true, message = "Aplicando límites ADB…")
         return try {
-            val result = adbClient.resizeTask(port, selected.taskId, bounds)
+            val result = adbClient.resizeTask(
+                port = port,
+                taskId = selected.taskId,
+                bounds = bounds,
+                componentResolver = { pkg ->
+                    appContext.packageManager.getLaunchIntentForPackage(pkg)?.component?.flattenToShortString()
+                },
+                log = ::logWin,
+            )
             val message = "Task ${selected.taskId}: $result ($bounds)"
             logWin("resizeSelectedTask: $message")
             _labState.value = _labState.value.copy(
@@ -197,6 +205,21 @@ class DefaultWindowController(
                 message = message,
             )
             WindowOperationResult(false, message)
+        }
+    }
+
+    override suspend fun setMapsPipAllowed(port: Int, allowed: Boolean): WindowOperationResult {
+        _labState.value = _labState.value.copy(isBusy = true, message = "Actualizando PiP de Google Maps…")
+        return try {
+            val result = adbClient.setPackagePipAllowed(port, LocalAdbClient.MAPS_PACKAGE, allowed, ::logWin)
+            val msg = if (allowed) "PiP restaurado en Google Maps ($result)" else "PiP bloqueado en Google Maps ($result)"
+            _labState.value = _labState.value.copy(isBusy = false, adbConnected = true, message = msg)
+            WindowOperationResult(true, msg)
+        } catch (error: IOException) {
+            val msg = "No se pudo cambiar PiP de Maps: ${error.message ?: "sin conexión ADB"}"
+            logWin("setMapsPipAllowed ERR: $msg")
+            _labState.value = _labState.value.copy(isBusy = false, adbConnected = false, message = msg)
+            WindowOperationResult(false, msg)
         }
     }
 
@@ -235,6 +258,7 @@ class DefaultWindowController(
                     adbClient.applyWindowLayouts(
                         port = settings.adbLocalPort,
                         targets = placements.map { AdbResizeTarget(it.packageName, it.bounds) },
+                        blockMapsPip = settings.blockMapsPipInWindows,
                         componentResolver = { pkg ->
                             appContext.packageManager.getLaunchIntentForPackage(pkg)?.component?.flattenToShortString()
                         },
@@ -304,10 +328,7 @@ class DefaultWindowController(
         if (bounds == null) {
             appContext.startActivity(intent)
         } else {
-            val options = ActivityOptions.makeBasic()
-                .setLaunchBounds(Rect(bounds))
-                .toBundle()
-            appContext.startActivity(intent, options)
+            appContext.startActivity(intent, FreeformActivityOptions.buildBundle(bounds))
         }
         return true
     }

@@ -1,8 +1,10 @@
 # PROGRESO — ImprezaLauncher
-Última actualización: 2026-12-23 14:05 · Chat n.º 3
+Última actualización: 2026-12-24 · v0.4.2 (`versionCode 7`, `build-11`)
 
 ## Estado general
-Hito actual: M9 — Rendimiento, robustez, respaldo/exportar, QA final y guía de instalación · Hitos terminados: 10/10 en código (listo para subir a GitHub, compilar en GitHub Actions y validar en el radio TS10)
+Hitos base (M0–M9) completados y en validación continua sobre el radio real TS10 K706 (`2000×1200 px`, Android 10 API 29):
+- **v0.4.1 (`build-10`):** actualización sobre firma persistente funcional, medidas reales de ventana (`Rect(188, 154 - 1188, 1176)` en Base), teclado sin aplastar la UI, botón directo a `CarSettings`, reproductor a pantalla completa, tema Subaru MFD, HP/Nm tipo OBDPulse y menú de mantenimiento de 3 pestañas.
+- **v0.4.2 (`build-11`):** corrección de recuperación multi-ventana (`FreeformAnchorActivity` + `am stack move-task` para rescatar tareas atrapadas en `pinned`/PiP o `fullscreen`, bloqueo opcional de PiP para Maps con `appops`, parser multilínea de `am stack list` / `dumpsys activity activities`, reinicio limpio `-S` de respaldo para apps no-Maps y `setLaunchWindowingMode(5)` en `LaunchBounds`).
 
 ## Hitos
 - [x] M0 Proyecto Gradle, tema/tokens, fuentes (respaldo sans-serif), manifest HOME, `PROGRESO.md`, paquete confirmado `com.bguerrero.imprezalauncher` (estado: hecho en código — pendiente compilar en CI)

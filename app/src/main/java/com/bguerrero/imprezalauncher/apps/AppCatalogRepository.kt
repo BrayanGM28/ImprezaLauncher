@@ -1,6 +1,5 @@
 package com.bguerrero.imprezalauncher.apps
 
-import android.app.ActivityOptions
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -18,6 +17,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.bguerrero.imprezalauncher.data.LauncherSettings
 import com.bguerrero.imprezalauncher.data.WindowStrategy
+import com.bguerrero.imprezalauncher.windows.FreeformActivityOptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -132,9 +132,7 @@ class AppCatalogRepository(private val context: Context) {
                     1976 + settings.windowOffsetRightPx,
                     1176 + settings.windowOffsetBottomPx,
                 )
-                val opts = ActivityOptions.makeBasic()
-                    .setLaunchBounds(adjusted)
-                    .toBundle()
+                val opts = FreeformActivityOptions.buildBundle(adjusted)
                 context.startActivity(intent, opts)
             } else {
                 context.startActivity(intent)

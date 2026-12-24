@@ -5,7 +5,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.app.ActivityOptions
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.media.MediaMetadata
@@ -23,6 +22,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import com.bguerrero.imprezalauncher.core.MediaSourceId
 import com.bguerrero.imprezalauncher.core.MediaUiState
 import com.bguerrero.imprezalauncher.core.RollingLogger
+import com.bguerrero.imprezalauncher.windows.FreeformActivityOptions
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -669,9 +669,7 @@ class MediaRepository(
             if (bounds == null) {
                 context.startActivity(intent)
             } else {
-                val options = ActivityOptions.makeBasic()
-                    .setLaunchBounds(Rect(bounds))
-                    .toBundle()
+                val options = FreeformActivityOptions.buildBundle(bounds)
                 context.startActivity(intent, options)
             }
             true

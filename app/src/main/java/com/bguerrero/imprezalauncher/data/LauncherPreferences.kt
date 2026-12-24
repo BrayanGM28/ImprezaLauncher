@@ -173,6 +173,7 @@ data class LauncherSettings(
     // 10. Ventanas
     val windowStrategy: WindowStrategy = WindowStrategy.LOCAL_ADB,
     val autoOpenMapsInBase: Boolean = false,
+    val blockMapsPipInWindows: Boolean = true,
     val windowOffsetLeftPx: Int = 0,
     val windowOffsetTopPx: Int = 0,
     val windowOffsetRightPx: Int = 0,
@@ -257,6 +258,7 @@ data class LauncherSettings(
 
         obj.put("windowStrategy", windowStrategy.name)
         obj.put("autoOpenMapsInBase", autoOpenMapsInBase)
+        obj.put("blockMapsPipInWindows", blockMapsPipInWindows)
         obj.put("windowOffsetLeftPx", windowOffsetLeftPx)
         obj.put("windowOffsetTopPx", windowOffsetTopPx)
         obj.put("windowOffsetRightPx", windowOffsetRightPx)
@@ -408,6 +410,10 @@ data class LauncherSettings(
                     adbLocalPort = obj.optInt("adbLocalPort", defaults.adbLocalPort).coerceIn(1, 65535),
                     windowStrategy = enumOrDefault(obj.optString("windowStrategy"), defaults.windowStrategy),
                     autoOpenMapsInBase = obj.optBoolean("autoOpenMapsInBase", defaults.autoOpenMapsInBase),
+                    blockMapsPipInWindows = obj.optBoolean(
+                        "blockMapsPipInWindows",
+                        defaults.blockMapsPipInWindows,
+                    ),
                     windowOffsetLeftPx = obj.optInt("windowOffsetLeftPx", defaults.windowOffsetLeftPx),
                     windowOffsetTopPx = obj.optInt("windowOffsetTopPx", defaults.windowOffsetTopPx),
                     windowOffsetRightPx = obj.optInt("windowOffsetRightPx", defaults.windowOffsetRightPx),
