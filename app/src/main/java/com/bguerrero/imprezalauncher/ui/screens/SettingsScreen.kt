@@ -69,6 +69,7 @@ import com.bguerrero.imprezalauncher.data.DistanceUnit
 import com.bguerrero.imprezalauncher.data.LauncherSettings
 import com.bguerrero.imprezalauncher.data.MapApp
 import com.bguerrero.imprezalauncher.data.ObdLinkMode
+import com.bguerrero.imprezalauncher.data.PicoYPlacaMode
 import com.bguerrero.imprezalauncher.data.PressureUnit
 import com.bguerrero.imprezalauncher.data.TempUnit
 import com.bguerrero.imprezalauncher.data.TransmissionType
@@ -77,6 +78,7 @@ import com.bguerrero.imprezalauncher.data.ZlinkBlockStrategy
 import com.bguerrero.imprezalauncher.maintenance.MaintenanceReminderEntity
 import com.bguerrero.imprezalauncher.maintenance.MaintenanceType
 import com.bguerrero.imprezalauncher.maintenance.MaintenanceUiState
+import com.bguerrero.imprezalauncher.ui.components.CalendarDatePickerModal
 import com.bguerrero.imprezalauncher.ui.components.GlassPanel
 import com.bguerrero.imprezalauncher.ui.icons.LauncherIcons
 import com.bguerrero.imprezalauncher.ui.theme.ImprezaDimens
@@ -149,6 +151,7 @@ fun SettingsScreen(
     onSelectWindowTask: (Int) -> Unit,
     onResizeSelectedWindowTask: (ScreenMode) -> Unit,
     onRestoreMapsPip: () -> Unit,
+    onTestAutoPlayMusic: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     backupStatusMessage: String?,
@@ -164,17 +167,19 @@ fun SettingsScreen(
         SettingsSection.entries.firstOrNull { it.name == initialSection } ?: SettingsSection.GENERAL
     }
     var selectedSection by remember(initialSection) { mutableStateOf(startSection) }
+    var datePickerState by remember { mutableStateOf<DatePickerRequest?>(null) }
 
-    GlassPanel(
-        modifier = modifier
-            .fillMaxSize()
-            .background(
-                colors.bgTop.copy(alpha = 0.94f),
-                RoundedCornerShape(ImprezaDimens.glassRadius),
-            ),
-        cornerRadius = ImprezaDimens.glassRadius,
-        showBorder = true,
-    ) {
+    Box(modifier = modifier.fillMaxSize()) {
+        GlassPanel(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    colors.bgTop.copy(alpha = 0.94f),
+                    RoundedCornerShape(ImprezaDimens.glassRadius),
+                ),
+            cornerRadius = ImprezaDimens.glassRadius,
+            showBorder = true,
+        ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Encabezado superior con botón volver
             Row(
@@ -321,6 +326,9 @@ fun SettingsScreen(
                             settings = settings,
                             maintenanceState = maintenanceState,
                             onUpdate = onUpdateSettings,
+                            onRequestDatePicker = { title, initialMs, onPicked ->
+                                datePickerState = DatePickerRequest(title, initialMs, onPicked)
+                            },
                             onAddEvent = onAddMaintenanceEvent,
                             onDeleteEvent = onDeleteMaintenanceEvent,
                             onToggleReminderEnabled = onToggleReminderEnabled,
@@ -342,7 +350,11 @@ fun SettingsScreen(
                             installedApps = installedApps,
                             onUpdate = onUpdateSettings,
                         )
-                        SettingsSection.MUSIC -> MusicSection(settings, onUpdateSettings)
+                        SettingsSection.MUSIC -> MusicSection(
+                            settings = settings,
+                            onUpdate = onUpdateSettings,
+                            onTestAutoPlayMusic = onTestAutoPlayMusic,
+                        )
                         SettingsSection.BACKUP -> BackupSection(
                             statusMessage = backupStatusMessage,
                             onExportBackup = onExportBackup,
@@ -365,8 +377,28 @@ fun SettingsScreen(
                 }
             }
         }
+        }
+
+        val activePicker = datePickerState
+        if (activePicker != null) {
+            CalendarDatePickerModal(
+                title = activePicker.title,
+                initialEpochMs = activePicker.initialEpochMs,
+                onSelectDate = { pickedMs ->
+                    activePicker.onSelect(pickedMs)
+                    datePickerState = null
+                },
+                onDismiss = { datePickerState = null },
+            )
+        }
     }
 }
+
+private data class DatePickerRequest(
+    val title: String,
+    val initialEpochMs: Long,
+    val onSelect: (Long) -> Unit,
+)
 
 @Composable
 private fun GeneralSection(
@@ -763,6 +795,7 @@ private fun MaintenanceSettingsSection(
     settings: LauncherSettings,
     maintenanceState: MaintenanceUiState,
     onUpdate: ((LauncherSettings) -> LauncherSettings) -> Unit,
+    onRequestDatePicker: (title: String, initialEpochMs: Long, onPicked: (Long) -> Unit) -> Unit,
     onAddEvent: (
         type: MaintenanceType,
         title: String,
@@ -933,8 +966,8 @@ private fun MaintenanceSettingsSection(
                             var draftLastKm by remember(rem.id, rem.lastDoneKm) {
                                 mutableStateOf(rem.lastDoneKm.toInt().toString())
                             }
-                            var draftLastDate by remember(rem.id, rem.lastDoneEpochMs) {
-                                mutableStateOf(dateFmt.format(Date(rem.lastDoneEpochMs)))
+                            var draftLastEpochMs by remember(rem.id, rem.lastDoneEpochMs) {
+                                mutableStateOf(rem.lastDoneEpochMs)
                             }
 
                             Column(
@@ -972,6 +1005,7 @@ private fun MaintenanceSettingsSection(
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Bottom,
                                 ) {
                                     InlineMiniField(
                                         label = "Último cambio (km)",
@@ -979,20 +1013,23 @@ private fun MaintenanceSettingsSection(
                                         onValueChange = { draftLastKm = it.filter { ch -> ch.isDigit() || ch == '.' }.take(8) },
                                         modifier = Modifier.weight(1f),
                                     )
-                                    InlineMiniField(
-                                        label = "Fecha último cambio (AAAA-MM-DD)",
-                                        value = draftLastDate,
-                                        onValueChange = { draftLastDate = it.take(10) },
-                                        allowDateChars = true,
+                                    InlineDatePickerButton(
+                                        label = "Fecha último cambio",
+                                        dateText = dateFmt.format(Date(draftLastEpochMs)),
+                                        onClick = {
+                                            onRequestDatePicker(
+                                                "Último cambio · ${rem.label}",
+                                                draftLastEpochMs,
+                                            ) { pickedMs ->
+                                                draftLastEpochMs = pickedMs
+                                            }
+                                        },
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
                                 SettingActionButton(
                                     label = "Guardar cambios en ${rem.label}",
                                     onClick = {
-                                        val parsedDateMs = runCatching {
-                                            dateFmt.parse(draftLastDate.trim())?.time
-                                        }.getOrNull() ?: rem.lastDoneEpochMs
                                         onUpdateReminder(
                                             rem.copy(
                                                 intervalKm = draftIntervalKm.toIntOrNull()?.takeIf { it > 0 },
@@ -1000,7 +1037,7 @@ private fun MaintenanceSettingsSection(
                                                 intervalDays = draftIntervalDays.toIntOrNull()?.takeIf { it > 0 },
                                                 lastDoneKm = draftLastKm.toDoubleOrNull()?.coerceAtLeast(0.0)
                                                     ?: rem.lastDoneKm,
-                                                lastDoneEpochMs = parsedDateMs,
+                                                lastDoneEpochMs = draftLastEpochMs,
                                             ),
                                         )
                                         editingReminderId = null
@@ -1014,10 +1051,10 @@ private fun MaintenanceSettingsSection(
         }
 
         1 -> {
-            // TAB 2: Registrar un nuevo cambio/mantenimiento (amigable, con fecha y km editables)
+            // TAB 2: Registrar un nuevo cambio/mantenimiento (con calendario visual y km editables)
             var selectedType by remember { mutableStateOf(MaintenanceType.OIL_CHANGE) }
             var customTitle by remember { mutableStateOf("") }
-            var eventDateText by remember { mutableStateOf(dateFmt.format(Date())) }
+            var eventEpochMs by remember { mutableStateOf(System.currentTimeMillis()) }
             var eventKmText by remember(maintenanceState.odometer.totalKm) {
                 mutableStateOf(maintenanceState.odometer.totalKm.toInt().toString())
             }
@@ -1052,12 +1089,16 @@ private fun MaintenanceSettingsSection(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Bottom,
                 ) {
-                    InlineMiniField(
-                        label = "Fecha (AAAA-MM-DD)",
-                        value = eventDateText,
-                        onValueChange = { eventDateText = it.take(10) },
-                        allowDateChars = true,
+                    InlineDatePickerButton(
+                        label = "Fecha (toca para abrir calendario)",
+                        dateText = dateFmt.format(Date(eventEpochMs)),
+                        onClick = {
+                            onRequestDatePicker("Fecha del servicio", eventEpochMs) { picked ->
+                                eventEpochMs = picked
+                            }
+                        },
                         modifier = Modifier.weight(1f),
                     )
                     InlineMiniField(
@@ -1065,6 +1106,16 @@ private fun MaintenanceSettingsSection(
                         value = eventKmText,
                         onValueChange = { eventKmText = it.filter { ch -> ch.isDigit() || ch == '.' }.take(8) },
                         modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallActionChip(
+                        label = "Hoy",
+                        onClick = { eventEpochMs = System.currentTimeMillis() },
+                    )
+                    SmallActionChip(
+                        label = "Ayer",
+                        onClick = { eventEpochMs = System.currentTimeMillis() - 86_400_000L },
                     )
                 }
             }
@@ -1103,9 +1154,7 @@ private fun MaintenanceSettingsSection(
             SettingActionButton(
                 label = "Guardar ${customTitle.ifBlank { selectedType.label }}",
                 onClick = {
-                    val parsedDateMs = runCatching {
-                        dateFmt.parse(eventDateText.trim())?.time
-                    }.getOrNull() ?: System.currentTimeMillis()
+                    val dateLabel = dateFmt.format(Date(eventEpochMs))
                     val enteredKm = eventKmText.toDoubleOrNull()?.coerceAtLeast(0.0)
                         ?: maintenanceState.odometer.totalKm
                     onAddEvent(
@@ -1118,10 +1167,10 @@ private fun MaintenanceSettingsSection(
                         if (selectedType == MaintenanceType.TIRE_PRESSURE) frText.toFloatOrNull() else null,
                         if (selectedType == MaintenanceType.TIRE_PRESSURE) rlText.toFloatOrNull() else null,
                         if (selectedType == MaintenanceType.TIRE_PRESSURE) rrText.toFloatOrNull() else null,
-                        parsedDateMs,
+                        eventEpochMs,
                         updateReminderToo,
                     )
-                    savedConfirm = "Guardado: ${customTitle.ifBlank { selectedType.label }} (${enteredKm.toInt()} km · $eventDateText)"
+                    savedConfirm = "Guardado: ${customTitle.ifBlank { selectedType.label }} (${enteredKm.toInt()} km · $dateLabel)"
                     customTitle = ""
                     notes = ""
                     costText = ""
@@ -1141,57 +1190,43 @@ private fun MaintenanceSettingsSection(
                 onSelect = { days -> onUpdate { it.copy(reminderAdvanceDays = days) } },
             )
 
-            SettingCardContainer(title = "SOAT y Técnico-mecánica (AAAA-MM-DD)") {
+            SettingCardContainer(title = "SOAT y Técnico-mecánica (elige fecha de vencimiento)") {
                 for (doc in maintenanceState.documents) {
-                    var draftDate by remember(doc.docType, doc.expiryEpochMs) {
-                        mutableStateOf(doc.expiryEpochMs?.let { dateFmt.format(Date(it)) }.orEmpty())
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        BasicText(
-                            text = doc.label,
-                            style = ImprezaTypography.gaugeLabel.copy(color = colors.textSoft),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 44.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0x66040B18))
-                                    .border(0.75.dp, colors.glassBorder, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                if (draftDate.isEmpty()) {
-                                    BasicText(
-                                        text = "Ej: 2026-12-31",
-                                        style = ImprezaTypography.gaugeLabel.copy(color = colors.textMuted.copy(alpha = 0.6f)),
-                                    )
+                    val currentLabel = doc.expiryEpochMs?.let { dateFmt.format(Date(it)) } ?: "Sin fecha"
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            BasicText(
+                                text = doc.label,
+                                style = ImprezaTypography.gaugeLabel.copy(
+                                    color = colors.text,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            )
+                            BasicText(
+                                text = "Vence: $currentLabel",
+                                style = ImprezaTypography.gaugeUnit.copy(color = colors.textMuted),
+                            )
+                        }
+                        SmallActionChip(
+                            label = "Calendario",
+                            onClick = {
+                                onRequestDatePicker(
+                                    "Vencimiento · ${doc.label}",
+                                    doc.expiryEpochMs ?: System.currentTimeMillis(),
+                                ) { pickedMs ->
+                                    onUpdateDocumentExpiry(doc.docType, doc.label, pickedMs)
                                 }
-                                BasicTextField(
-                                    value = draftDate,
-                                    onValueChange = { draftDate = it.take(10) },
-                                    singleLine = true,
-                                    cursorBrush = SolidColor(colors.accent),
-                                    textStyle = ImprezaTypography.trackArtist.copy(color = colors.text),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
+                            },
+                        )
+                        if (doc.expiryEpochMs != null) {
                             SmallActionChip(
-                                label = "Guardar",
+                                label = "Limpiar",
                                 onClick = {
-                                    val parsed = try {
-                                        if (draftDate.isBlank()) null else dateFmt.parse(draftDate.trim())?.time
-                                    } catch (_: Exception) {
-                                        null
-                                    }
-                                    if (draftDate.isBlank() || parsed != null) {
-                                        onUpdateDocumentExpiry(doc.docType, doc.label, parsed)
-                                    }
+                                    onUpdateDocumentExpiry(doc.docType, doc.label, null)
                                 },
                             )
                         }
@@ -1336,6 +1371,48 @@ private fun SmallActionChip(
 }
 
 @Composable
+private fun InlineDatePickerButton(
+    label: String,
+    dateText: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = ImprezaThemeTokens.colors
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        BasicText(
+            text = label,
+            style = ImprezaTypography.gaugeUnit.copy(color = colors.textMuted),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.accent.copy(alpha = 0.16f))
+                .border(0.75.dp, colors.accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicText(
+                text = dateText,
+                style = ImprezaTypography.gaugeLabel.copy(
+                    color = colors.text,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+            )
+            BasicText(
+                text = "Calendario",
+                style = ImprezaTypography.gaugeUnit.copy(
+                    color = colors.accent,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
 private fun InlineMiniField(
     label: String,
     value: String,
@@ -1383,7 +1460,9 @@ private fun PicoYPlacaSection(
     onUpdate: ((LauncherSettings) -> LauncherSettings) -> Unit,
 ) {
     val colors = ImprezaThemeTokens.colors
-    val appliesToday = PicoYPlaca.hasPicoYPlacaToday(settings)
+    var showFullMatrix by remember { mutableStateOf(false) }
+    val plateDigit = PicoYPlaca.lastDigit(settings.plate)
+    val summary = PicoYPlaca.statusSummary(settings)
 
     SettingToggleRow(
         label = "Activar aviso de pico y placa",
@@ -1391,83 +1470,185 @@ private fun PicoYPlacaSection(
         onToggle = { onUpdate { it.copy(picoYPlacaEnabled = !it.picoYPlacaEnabled) } },
     )
     SettingInfoCard(
-        title = "Estado para hoy",
-        body = if (!settings.picoYPlacaEnabled) {
-            "Desactivado. Solo se guarda localmente en este radio."
-        } else if (appliesToday) {
-            "Hoy tienes pico y placa (placa ${settings.plate.uppercase(Locale.US)})."
-        } else {
-            "Hoy NO tienes pico y placa según tu configuración."
-        },
+        title = "Estado y diagnóstico",
+        body = summary,
     )
     SettingTextInputRow(
-        label = "Placa (local)",
+        label = if (plateDigit != null) {
+            "Placa del vehículo (dígito final detectado: $plateDigit)"
+        } else {
+            "Placa del vehículo (ej: ABC123)"
+        },
         value = settings.plate,
         placeholder = "Ej: ABC123",
         onValueChange = { raw ->
-            onUpdate { it.copy(plate = raw.uppercase(Locale.US).take(10)) }
+            onUpdate {
+                it.copy(
+                    plate = raw.uppercase(Locale.US).filter { ch -> ch.isLetterOrDigit() }.take(10),
+                )
+            }
         },
     )
-    SettingTextInputRow(
-        label = "Ciudad (etiqueta libre)",
-        value = settings.picoYPlacaCity,
-        placeholder = "Ej: Bogotá / Medellín / Cali",
-        onValueChange = { city -> onUpdate { it.copy(picoYPlacaCity = city) } },
-    )
-    SettingTextInputRow(
-        label = "Franja horaria (opcional)",
-        value = settings.picoYPlacaSchedule,
-        placeholder = "Ej: 06:00–21:00",
-        onValueChange = { sch -> onUpdate { it.copy(picoYPlacaSchedule = sch) } },
+    SettingChipGroup(
+        label = "Modalidad de pico y placa",
+        options = PicoYPlacaMode.entries.map { it to it.label },
+        selected = settings.picoYPlacaMode,
+        onSelect = { mode -> onUpdate { it.copy(picoYPlacaMode = mode) } },
     )
 
-    SettingCardContainer(title = "Dígitos finales restringidos por día") {
-        PicoYPlaca.orderedDays.forEach { (dayConst, label) ->
-            val raw = settings.picoYPlacaDigitsByDay[dayConst].orEmpty()
-            val activeDigits = PicoYPlaca.parseDigits(raw)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                BasicText(
-                    text = "$label${if (activeDigits.isNotEmpty()) " (${activeDigits.sorted().joinToString(",")})" else ""}",
-                    style = ImprezaTypography.gaugeLabel.copy(color = colors.textSoft),
-                )
+    if (settings.picoYPlacaMode == PicoYPlacaMode.EVEN_ODD_DAY) {
+        SettingInfoCard(
+            title = "Regla Par / Impar activa",
+            body = "• Días pares del mes: restringe placas terminadas en 6, 7, 8, 9 y 0.\n" +
+                "• Días impares del mes: restringe placas terminadas en 1, 2, 3, 4 y 5.",
+        )
+    } else {
+        SettingCardContainer(
+            title = if (plateDigit != null) {
+                "¿Qué días tiene restricción tu dígito $plateDigit?"
+            } else {
+                "Ingresa tu placa arriba para seleccionar tus días con 1 toque"
+            },
+        ) {
+            if (plateDigit != null) {
+                val activeDays = PicoYPlaca.daysForDigit(settings, plateDigit)
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    for (d in '0'..'9') {
-                        val active = d in activeDigits
-                        val chipShape = RoundedCornerShape(8.dp)
+                    for ((dayConst, label) in PicoYPlaca.orderedDays) {
+                        val active = dayConst in activeDays
+                        val shape = RoundedCornerShape(10.dp)
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(chipShape)
+                                .clip(shape)
                                 .background(
                                     if (active) colors.warn.copy(alpha = 0.28f)
                                     else Color.White.copy(alpha = 0.06f),
-                                    chipShape,
+                                    shape,
                                 )
                                 .border(
-                                    width = if (active) 1.dp else 0.75.dp,
+                                    width = if (active) 1.25.dp else 0.75.dp,
                                     color = if (active) colors.warn else colors.glassBorder,
-                                    shape = chipShape,
+                                    shape = shape,
                                 )
                                 .clickable {
-                                    val updatedDigits = PicoYPlaca.toggleDigit(raw, d)
                                     onUpdate { cur ->
                                         val nextMap = cur.picoYPlacaDigitsByDay.toMutableMap()
-                                        nextMap[dayConst] = updatedDigits
+                                        val prevRaw = nextMap[dayConst].orEmpty()
+                                        nextMap[dayConst] = PicoYPlaca.toggleDigit(prevRaw, plateDigit)
                                         cur.copy(picoYPlacaDigitsByDay = nextMap)
                                     }
-                                },
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             BasicText(
-                                text = d.toString(),
+                                text = label,
                                 style = ImprezaTypography.gaugeLabel.copy(
                                     color = if (active) colors.warn else colors.text,
                                     fontWeight = FontWeight.SemiBold,
                                 ),
                             )
+                        }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallActionChip(
+                    label = "Cargar tabla típica (1-2..9-0)",
+                    onClick = {
+                        onUpdate { cur ->
+                            cur.copy(picoYPlacaDigitsByDay = PicoYPlaca.caliDefaultPreset)
+                        }
+                    },
+                )
+                SmallActionChip(
+                    label = "Limpiar días",
+                    onClick = {
+                        onUpdate { cur ->
+                            cur.copy(
+                                picoYPlacaDigitsByDay = PicoYPlaca.orderedDays.associate { it.first to "" },
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    SettingTextInputRow(
+        label = "Ciudad y horario (etiqueta informativa opcional)",
+        value = listOf(settings.picoYPlacaCity, settings.picoYPlacaSchedule)
+            .filter { it.isNotBlank() }
+            .joinToString(" · "),
+        placeholder = "Ej: Cali · 06:00–20:00",
+        onValueChange = { raw ->
+            val parts = raw.split("·", limit = 2)
+            onUpdate {
+                it.copy(
+                    picoYPlacaCity = parts.getOrNull(0)?.trim().orEmpty(),
+                    picoYPlacaSchedule = parts.getOrNull(1)?.trim().orEmpty(),
+                )
+            }
+        },
+    )
+
+    if (settings.picoYPlacaMode == PicoYPlacaMode.WEEKLY_DIGITS) {
+        SettingActionButton(
+            label = if (showFullMatrix) "Ocultar tabla completa de dígitos (0–9)" else "Editar tabla completa de dígitos por día (avanzado)",
+            onClick = { showFullMatrix = !showFullMatrix },
+        )
+        if (showFullMatrix) {
+            SettingCardContainer(title = "Dígitos finales restringidos por día") {
+                PicoYPlaca.orderedDays.forEach { (dayConst, label) ->
+                    val raw = settings.picoYPlacaDigitsByDay[dayConst].orEmpty()
+                    val activeDigits = PicoYPlaca.parseDigits(raw)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        BasicText(
+                            text = "$label${if (activeDigits.isNotEmpty()) " (${activeDigits.sorted().joinToString(",")})" else ""}",
+                            style = ImprezaTypography.gaugeLabel.copy(color = colors.textSoft),
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            for (d in '0'..'9') {
+                                val active = d in activeDigits
+                                val chipShape = RoundedCornerShape(8.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(chipShape)
+                                        .background(
+                                            if (active) colors.warn.copy(alpha = 0.28f)
+                                            else Color.White.copy(alpha = 0.06f),
+                                            chipShape,
+                                        )
+                                        .border(
+                                            width = if (active) 1.dp else 0.75.dp,
+                                            color = if (active) colors.warn else colors.glassBorder,
+                                            shape = chipShape,
+                                        )
+                                        .clickable {
+                                            val updatedDigits = PicoYPlaca.toggleDigit(raw, d)
+                                            onUpdate { cur ->
+                                                val nextMap = cur.picoYPlacaDigitsByDay.toMutableMap()
+                                                nextMap[dayConst] = updatedDigits
+                                                cur.copy(picoYPlacaDigitsByDay = nextMap)
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    BasicText(
+                                        text = d.toString(),
+                                        style = ImprezaTypography.gaugeLabel.copy(
+                                            color = if (active) colors.warn else colors.text,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1552,9 +1733,14 @@ private fun WindowsSection(
         onSelect = { st -> onUpdate { it.copy(windowStrategy = st) } },
     )
     SettingToggleRow(
-        label = "Abrir Maps automáticamente al iniciar en Base",
+        label = "Abrir Maps automáticamente en Base al encender",
         checked = settings.autoOpenMapsInBase,
         onToggle = { onUpdate { it.copy(autoOpenMapsInBase = !it.autoOpenMapsInBase) } },
+    )
+    SettingToggleRow(
+        label = "Mostrar Maps automáticamente al presionar Home",
+        checked = settings.autoBringMapsOnHome,
+        onToggle = { onUpdate { it.copy(autoBringMapsOnHome = !it.autoBringMapsOnHome) } },
     )
     SettingToggleRow(
         label = "Evitar mini-ventana PiP de Maps al cambiar de pantalla",
@@ -1647,7 +1833,17 @@ private fun WindowsSection(
 private fun MusicSection(
     settings: LauncherSettings,
     onUpdate: ((LauncherSettings) -> LauncherSettings) -> Unit,
+    onTestAutoPlayMusic: () -> Unit,
 ) {
+    SettingToggleRow(
+        label = "Reproducir YouTube Music automáticamente al encender",
+        checked = settings.autoPlayMusicOnStart,
+        onToggle = { onUpdate { it.copy(autoPlayMusicOnStart = !it.autoPlayMusicOnStart) } },
+    )
+    SettingActionButton(
+        label = "Probar reproducción automática ahora",
+        onClick = onTestAutoPlayMusic,
+    )
     SettingChipGroup(
         label = "Fuente por defecto",
         options = MediaSourceId.entries.map { it to it.label },

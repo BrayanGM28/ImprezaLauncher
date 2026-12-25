@@ -135,7 +135,7 @@ class AppCatalogRepository(private val context: Context) {
                 val opts = FreeformActivityOptions.buildBundle(adjusted)
                 context.startActivity(intent, opts)
             } else {
-                context.startActivity(intent)
+                context.startActivity(intent, FreeformActivityOptions.buildFullscreenBundle())
             }
             true
         } catch (_: Exception) {

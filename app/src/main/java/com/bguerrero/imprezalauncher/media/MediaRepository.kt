@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -17,6 +18,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.KeyEvent
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.bguerrero.imprezalauncher.core.MediaSourceId
@@ -631,46 +633,160 @@ class MediaRepository(
     }
 
     fun openActiveSourceApp(): Boolean {
-        val ctrl = activeController
-        val sessionActivity = ctrl?.sessionActivity
-        if (sessionActivity != null) {
-            try {
-                sessionActivity.send()
-                return true
-            } catch (_: Exception) {
-            }
-        }
-        return launchSourceApp(_state.value.source)
+        return launchSourceApp(_state.value.source, bounds = null, forceFullscreen = true)
     }
 
-    fun launchSourceApp(source: MediaSourceId, bounds: Rect? = null): Boolean {
+    fun launchSourceApp(
+        source: MediaSourceId,
+        bounds: Rect? = null,
+        forceFullscreen: Boolean = false,
+    ): Boolean {
         val explicit = componentForSource(source)
         if (explicit != null) {
             val intent = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_LAUNCHER)
                 component = explicit
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             }
-            if (tryStart(intent, bounds)) return true
+            if (tryStart(intent, bounds, forceFullscreen)) return true
         }
         val pkg = packageForSource(source)
         val fallback = context.packageManager.getLaunchIntentForPackage(pkg)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         }
-        return fallback != null && tryStart(fallback, bounds)
+        return fallback != null && tryStart(fallback, bounds, forceFullscreen)
+    }
+
+    /**
+     * Inicia automáticamente la reproducción de YouTube Music (última cola o descargas)
+     * al arrancar la pantalla o despertar el radio, intentando primero en segundo plano
+     * y abriendo brevemente en ventana solo si el servicio aún no ha despertado.
+     */
+    suspend fun autoPlayOnStartup(
+        allowForegroundLaunch: Boolean = true,
+        fallbackBounds: Rect? = null,
+        onAfterForegroundLaunch: suspend () -> Unit = {},
+    ): Boolean {
+        val pkg = packageForSource(MediaSourceId.YOUTUBE_MUSIC)
+        if (isPackageActivelyPlaying(pkg)) {
+            logger?.log("MEDIA", "autoPlayOnStartup: YouTube Music ya está reproduciendo")
+            return true
+        }
+
+        logger?.log("MEDIA", "autoPlayOnStartup: enviando señal Play en segundo plano a YouTube Music")
+        dispatchPlaySignalToPackage(pkg)
+
+        repeat(4) {
+            delay(450L)
+            refreshSessions()
+            if (isPackageActivelyPlaying(pkg)) {
+                logger?.log("MEDIA", "autoPlayOnStartup: reproducción iniciada en segundo plano")
+                return true
+            }
+        }
+
+        if (!allowForegroundLaunch) return false
+
+        logger?.log("MEDIA", "autoPlayOnStartup: abriendo YouTube Music brevemente para despertar el servicio")
+        val launched = launchSourceApp(MediaSourceId.YOUTUBE_MUSIC, bounds = fallbackBounds, forceFullscreen = false)
+        if (!launched) return false
+
+        delay(1_650L)
+        dispatchPlaySignalToPackage(pkg)
+        repeat(3) {
+            delay(500L)
+            refreshSessions()
+            if (isPackageActivelyPlaying(pkg)) {
+                logger?.log("MEDIA", "autoPlayOnStartup: reproducción activa tras arranque; restaurando vista")
+                onAfterForegroundLaunch()
+                return true
+            }
+        }
+
+        onAfterForegroundLaunch()
+        return false
+    }
+
+    private fun isPackageActivelyPlaying(packageName: String): Boolean {
+        val curCtrl = activeController
+        if (curCtrl?.packageName == packageName && isControllerPlaying(curCtrl)) {
+            return true
+        }
+        if (hasNotificationAccess() && sessionManager != null) {
+            runCatching {
+                val match = sessionManager.getActiveSessions(listenerComponent)
+                    .firstOrNull { it.packageName == packageName }
+                if (match != null && isControllerPlaying(match)) {
+                    handleSessionsChanged(listOf(match))
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun dispatchPlaySignalToPackage(packageName: String) {
+        if (hasNotificationAccess() && sessionManager != null) {
+            runCatching {
+                val ytCtrl = sessionManager.getActiveSessions(listenerComponent)
+                    .firstOrNull { it.packageName == packageName }
+                ytCtrl?.transportControls?.play()
+            }
+        }
+
+        if (packageName == "com.google.android.apps.youtube.music") {
+            runCatching {
+                val widgetPlay = Intent("com.google.android.youtube.music.pendingintent.controller_widget_play").apply {
+                    setPackage(packageName)
+                }
+                context.sendBroadcast(widgetPlay)
+            }
+        }
+
+        val now = SystemClock.uptimeMillis()
+        val downEvent = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY, 0)
+        val upEvent = KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY, 0)
+
+        runCatching {
+            val receivers = context.packageManager.queryBroadcastReceivers(
+                Intent(Intent.ACTION_MEDIA_BUTTON).setPackage(packageName),
+                0,
+            )
+            for (info in receivers) {
+                val ai = info.activityInfo ?: continue
+                val comp = ComponentName(ai.packageName, ai.name)
+                context.sendBroadcast(
+                    Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+                        component = comp
+                        putExtra(Intent.EXTRA_KEY_EVENT, downEvent)
+                    },
+                )
+                context.sendBroadcast(
+                    Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+                        component = comp
+                        putExtra(Intent.EXTRA_KEY_EVENT, upEvent)
+                    },
+                )
+            }
+        }
+
+        runCatching {
+            val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            audio?.dispatchMediaKeyEvent(downEvent)
+            audio?.dispatchMediaKeyEvent(upEvent)
+        }
     }
 
     fun openNotificationAccessSettings() {
         tryStart(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    private fun tryStart(intent: Intent, bounds: Rect? = null): Boolean {
+    private fun tryStart(intent: Intent, bounds: Rect? = null, forceFullscreen: Boolean = false): Boolean {
         return try {
-            if (bounds == null) {
-                context.startActivity(intent)
-            } else {
-                val options = FreeformActivityOptions.buildBundle(bounds)
-                context.startActivity(intent, options)
+            when {
+                bounds != null -> context.startActivity(intent, FreeformActivityOptions.buildBundle(bounds))
+                forceFullscreen -> context.startActivity(intent, FreeformActivityOptions.buildFullscreenBundle())
+                else -> context.startActivity(intent)
             }
             true
         } catch (_: Exception) {

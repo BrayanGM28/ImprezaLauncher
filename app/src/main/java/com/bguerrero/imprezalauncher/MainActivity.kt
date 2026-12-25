@@ -1,5 +1,6 @@
 package com.bguerrero.imprezalauncher
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -42,6 +43,14 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         LauncherForegroundService.start(this)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.hasCategory(Intent.CATEGORY_HOME)) {
+            imprezaApp.notifyHomePressed()
+        }
     }
 
     override fun onResume() {

@@ -12,6 +12,9 @@ import com.bguerrero.imprezalauncher.media.MediaRepository
 import com.bguerrero.imprezalauncher.obd.ObdRepository
 import com.bguerrero.imprezalauncher.windows.DefaultWindowController
 import com.bguerrero.imprezalauncher.windows.WindowController
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.PrintWriter
 import java.io.StringWriter
 import kotlin.system.exitProcess
@@ -56,6 +59,20 @@ class ImprezaApp : Application() {
 
     val backupManager: BackupManager by lazy {
         BackupManager(this, preferencesRepository, maintenanceRepository, logger)
+    }
+
+    private val _homeIntentCounter = MutableStateFlow(0L)
+    val homeIntentCounter: StateFlow<Long> = _homeIntentCounter.asStateFlow()
+
+    private val _screenWakeCounter = MutableStateFlow(0L)
+    val screenWakeCounter: StateFlow<Long> = _screenWakeCounter.asStateFlow()
+
+    fun notifyHomePressed() {
+        _homeIntentCounter.value = _homeIntentCounter.value + 1L
+    }
+
+    fun notifyScreenWake() {
+        _screenWakeCounter.value = _screenWakeCounter.value + 1L
     }
 
     override fun onCreate() {

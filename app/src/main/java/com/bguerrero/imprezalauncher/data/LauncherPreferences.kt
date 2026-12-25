@@ -81,6 +81,11 @@ enum class ZlinkBlockStrategy(val label: String) {
     FORCE_STOP_ON_BT("Detener al conectar BT"),
 }
 
+enum class PicoYPlacaMode(val label: String) {
+    WEEKLY_DIGITS("Por día de la semana (Cali / Medellín / otros)"),
+    EVEN_ODD_DAY("Día del mes par/impar (Bogotá)"),
+}
+
 /**
  * Configuración completa del launcher persistida con DataStore Preferences (§8).
  * Se serializa en un documento JSON único para facilitar guardado atómico y respaldo (M9).
@@ -151,6 +156,7 @@ data class LauncherSettings(
 
     // 8. Pico y placa (100 % local, sin reglas preasumidas de ciudad)
     val picoYPlacaEnabled: Boolean = false,
+    val picoYPlacaMode: PicoYPlacaMode = PicoYPlacaMode.WEEKLY_DIGITS,
     val plate: String = "",
     val picoYPlacaCity: String = "",
     val picoYPlacaSchedule: String = "",
@@ -172,7 +178,8 @@ data class LauncherSettings(
 
     // 10. Ventanas
     val windowStrategy: WindowStrategy = WindowStrategy.LOCAL_ADB,
-    val autoOpenMapsInBase: Boolean = false,
+    val autoOpenMapsInBase: Boolean = true,
+    val autoBringMapsOnHome: Boolean = true,
     val blockMapsPipInWindows: Boolean = true,
     val windowOffsetLeftPx: Int = 0,
     val windowOffsetTopPx: Int = 0,
@@ -181,6 +188,7 @@ data class LauncherSettings(
 
     // 11. Música
     val xuperPackageName: String = "com.netxxus.vip",
+    val autoPlayMusicOnStart: Boolean = true,
 
     // Asistente inicial (omitible)
     val onboardingCompleted: Boolean = false,
@@ -242,6 +250,7 @@ data class LauncherSettings(
         obj.put("tripBKm", tripBKm)
 
         obj.put("picoYPlacaEnabled", picoYPlacaEnabled)
+        obj.put("picoYPlacaMode", picoYPlacaMode.name)
         obj.put("plate", plate)
         obj.put("picoYPlacaCity", picoYPlacaCity)
         obj.put("picoYPlacaSchedule", picoYPlacaSchedule)
@@ -258,6 +267,7 @@ data class LauncherSettings(
 
         obj.put("windowStrategy", windowStrategy.name)
         obj.put("autoOpenMapsInBase", autoOpenMapsInBase)
+        obj.put("autoBringMapsOnHome", autoBringMapsOnHome)
         obj.put("blockMapsPipInWindows", blockMapsPipInWindows)
         obj.put("windowOffsetLeftPx", windowOffsetLeftPx)
         obj.put("windowOffsetTopPx", windowOffsetTopPx)
@@ -265,6 +275,7 @@ data class LauncherSettings(
         obj.put("windowOffsetBottomPx", windowOffsetBottomPx)
 
         obj.put("xuperPackageName", xuperPackageName)
+        obj.put("autoPlayMusicOnStart", autoPlayMusicOnStart)
         obj.put("onboardingCompleted", onboardingCompleted)
         val shortcutsArr = JSONArray()
         shortcutPackages.forEach { shortcutsArr.put(it) }
@@ -397,6 +408,7 @@ data class LauncherSettings(
                     tripAKm = obj.optDouble("tripAKm", defaults.tripAKm).coerceAtLeast(0.0),
                     tripBKm = obj.optDouble("tripBKm", defaults.tripBKm).coerceAtLeast(0.0),
                     picoYPlacaEnabled = obj.optBoolean("picoYPlacaEnabled", defaults.picoYPlacaEnabled),
+                    picoYPlacaMode = enumOrDefault(obj.optString("picoYPlacaMode"), defaults.picoYPlacaMode),
                     plate = obj.optString("plate", defaults.plate),
                     picoYPlacaCity = obj.optString("picoYPlacaCity", defaults.picoYPlacaCity),
                     picoYPlacaSchedule = obj.optString("picoYPlacaSchedule", defaults.picoYPlacaSchedule),
@@ -410,6 +422,7 @@ data class LauncherSettings(
                     adbLocalPort = obj.optInt("adbLocalPort", defaults.adbLocalPort).coerceIn(1, 65535),
                     windowStrategy = enumOrDefault(obj.optString("windowStrategy"), defaults.windowStrategy),
                     autoOpenMapsInBase = obj.optBoolean("autoOpenMapsInBase", defaults.autoOpenMapsInBase),
+                    autoBringMapsOnHome = obj.optBoolean("autoBringMapsOnHome", defaults.autoBringMapsOnHome),
                     blockMapsPipInWindows = obj.optBoolean(
                         "blockMapsPipInWindows",
                         defaults.blockMapsPipInWindows,
@@ -419,6 +432,7 @@ data class LauncherSettings(
                     windowOffsetRightPx = obj.optInt("windowOffsetRightPx", defaults.windowOffsetRightPx),
                     windowOffsetBottomPx = obj.optInt("windowOffsetBottomPx", defaults.windowOffsetBottomPx),
                     xuperPackageName = obj.optString("xuperPackageName", defaults.xuperPackageName),
+                    autoPlayMusicOnStart = obj.optBoolean("autoPlayMusicOnStart", defaults.autoPlayMusicOnStart),
                     onboardingCompleted = obj.optBoolean("onboardingCompleted", defaults.onboardingCompleted),
                     shortcutPackages = if (shortcutsList.size == 6) shortcutsList else defaults.shortcutPackages,
                     hiddenPackages = hiddenSet,

@@ -86,6 +86,35 @@ class LocalAdbClient(context: Context) {
         setPackagePipAllowed(device, packageName, allowed, log)
     }
 
+    suspend fun movePackageToFullscreen(
+        port: Int,
+        packageName: String,
+        componentResolver: (String) -> String? = { null },
+        log: (String) -> Unit = {},
+    ): String = withDevice(port) { device, _ ->
+        val comp = componentResolver(packageName)
+        val startCmd = if (comp != null) {
+            "am start -n $comp -f 0x10200000 --windowingMode 1"
+        } else {
+            "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $packageName -f 0x10200000 --windowingMode 1"
+        }
+        val out = runCatching { runShell(device, startCmd).trim() }.getOrDefault("")
+        log("fullscreen $packageName start: $out")
+        Thread.sleep(220L)
+        val (stacks, tasks) = queryStacksAndTasks(device, log)
+        val task = tasks.firstOrNull { it.packageName == packageName }
+        if (task != null && task.windowingMode != "fullscreen") {
+            val fullscreenStack = stacks.firstOrNull { it.windowingMode == "fullscreen" }?.stackId
+            if (fullscreenStack != null) {
+                runCatching {
+                    val mv = runShell(device, "am stack move-task ${task.taskId} $fullscreenStack true")
+                    log("fullscreen move-task #${task.taskId} -> stack $fullscreenStack: ${mv.trim()}")
+                }
+            }
+        }
+        "Pantalla completa aplicada para $packageName"
+    }
+
     suspend fun setWifiEnabled(port: Int, enabled: Boolean): String = withDevice(port) { device, _ ->
         runCheckedShell(device, "svc wifi ${if (enabled) "enable" else "disable"}")
     }

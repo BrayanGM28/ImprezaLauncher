@@ -73,6 +73,7 @@ fun TopVehiclePanel(
     onShortcutClick: (ShortcutItem) -> Unit,
     onShortcutLongClick: (ShortcutItem) -> Unit,
     onOpenLauncherSettings: () -> Unit,
+    onMaximizeMapsClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = ImprezaThemeTokens.colors
@@ -90,6 +91,7 @@ fun TopVehiclePanel(
                 isObdConnected = isObdConnected,
                 showPicoYPlacaChip = showPicoYPlacaChip,
                 maintenanceAlerts = maintenanceAlerts,
+                onMaximizeMapsClick = onMaximizeMapsClick,
             )
 
             HorizontalPager(
@@ -150,6 +152,7 @@ private fun PanelHeader(
     isObdConnected: Boolean,
     showPicoYPlacaChip: Boolean,
     maintenanceAlerts: List<MaintenanceAlertChip>,
+    onMaximizeMapsClick: (() -> Unit)? = null,
 ) {
     val colors = ImprezaThemeTokens.colors
     val locale = remember { Locale("es", "CO") }
@@ -185,6 +188,34 @@ private fun PanelHeader(
                 maxLines = 1,
                 style = ImprezaTypography.date.copy(color = colors.textSoft),
             )
+            if (onMaximizeMapsClick != null) {
+                Spacer(modifier = Modifier.width(8.dp))
+                val maxShape = RoundedCornerShape(999.dp)
+                Row(
+                    modifier = Modifier
+                        .clip(maxShape)
+                        .background(colors.accent.copy(alpha = 0.16f), maxShape)
+                        .border(0.75.dp, colors.accent.copy(alpha = 0.55f), maxShape)
+                        .clickable(onClick = onMaximizeMapsClick)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Image(
+                        imageVector = LauncherIcons.Expand,
+                        contentDescription = "Maximizar Maps",
+                        colorFilter = ColorFilter.tint(colors.accent),
+                        modifier = Modifier.size(12.dp),
+                    )
+                    BasicText(
+                        text = "Maps",
+                        style = ImprezaTypography.gaugeUnit.copy(
+                            color = colors.accent,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(3.dp))

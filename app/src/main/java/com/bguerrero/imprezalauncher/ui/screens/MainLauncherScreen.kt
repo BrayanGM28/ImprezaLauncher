@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.bguerrero.imprezalauncher.ImprezaApp
 import com.bguerrero.imprezalauncher.R
 import com.bguerrero.imprezalauncher.apps.AppCatalogRepository
 import com.bguerrero.imprezalauncher.connectivity.ConnectivityRepository
@@ -118,12 +119,17 @@ fun MainLauncherScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val imprezaApp = context.applicationContext as? ImprezaApp
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
     val loadedSettings by preferencesRepository.settings.collectAsStateWithLifecycle(
         initialValue = null,
     )
     val isSettingsLoaded = loadedSettings != null
     val settings = loadedSettings ?: LauncherSettings()
+    val homeIntentCount by (imprezaApp?.homeIntentCounter?.collectAsStateWithLifecycle()
+        ?: remember { mutableLongStateOf(0L) })
+    val screenWakeCount by (imprezaApp?.screenWakeCounter?.collectAsStateWithLifecycle()
+        ?: remember { mutableLongStateOf(0L) })
     val mediaState by mediaRepository.state.collectAsStateWithLifecycle()
     val obdSnapshot by obdRepository.snapshot.collectAsStateWithLifecycle()
     val windowLabState by windowController.labState.collectAsStateWithLifecycle()
@@ -165,7 +171,9 @@ fun MainLauncherScreen(
     var showRadioMenu by remember { mutableStateOf(false) }
     var showSystemSettingsMenu by remember { mutableStateOf(false) }
     var showZlinkProtectionDialog by remember { mutableStateOf(false) }
-    var initialMapsApplied by remember { mutableStateOf(false) }
+    var initialStartupHandled by remember { mutableStateOf(false) }
+    var lastHomeRestoreMs by remember { mutableLongStateOf(0L) }
+    var lastHandledWakeCount by remember { mutableLongStateOf(0L) }
     var backupStatusMessage by remember { mutableStateOf<String?>(null) }
     var availableBackupName by remember { mutableStateOf<String?>(null) }
     var autoRestoreAttempted by remember { mutableStateOf(false) }
@@ -314,11 +322,33 @@ fun MainLauncherScreen(
             if (!result.success) statusToast = result.message
         }
     }
+    val focusSingleSlot: (ScreenMode, WindowSlot) -> Unit = { mode, slot ->
+        scope.launch {
+            val result = windowController.focusSlot(
+                mode = mode,
+                slot = slot,
+                settings = settings,
+                mapPackage = settings.defaultMapApp.packageName,
+                mediaPackage = mediaRepository.packageForSource(mediaState.source),
+                launchMediaApp = { bounds ->
+                    mediaRepository.launchSourceApp(mediaState.source, bounds)
+                },
+            )
+            if (!result.success) statusToast = result.message
+        }
+    }
+    val maximizePackageFullscreen: (String) -> Unit = { pkg ->
+        scope.launch {
+            val result = windowController.openPackageFullscreen(pkg, settings)
+            if (!result.success) statusToast = result.message
+        }
+    }
 
     LaunchedEffect(
         isSettingsLoaded,
         settings.onboardingCompleted,
         settings.autoOpenMapsInBase,
+        settings.autoPlayMusicOnStart,
     ) {
         if (isSettingsLoaded && !settings.onboardingCompleted && !autoRestoreAttempted) {
             autoRestoreAttempted = true
@@ -330,9 +360,111 @@ fun MainLauncherScreen(
                 }
             }
         }
-        if (isSettingsLoaded && settings.onboardingCompleted && settings.autoOpenMapsInBase && !initialMapsApplied) {
-            initialMapsApplied = true
-            triggerApplyMode(ScreenMode.BASE)
+        if (isSettingsLoaded && settings.onboardingCompleted && !initialStartupHandled) {
+            initialStartupHandled = true
+            // Esperar a que Base mida su rectángulo real antes de lanzar las ventanas iniciales
+            repeat(12) {
+                if (windowController.hasMeasuredSlot(WindowSlot.BASE_MAP)) return@repeat
+                delay(75L)
+            }
+            if (settings.autoOpenMapsInBase) {
+                currentMode = ScreenMode.BASE
+                windowController.applyMode(
+                    mode = ScreenMode.BASE,
+                    settings = settings,
+                    mapPackage = settings.defaultMapApp.packageName,
+                    mediaPackage = mediaRepository.packageForSource(mediaState.source),
+                    launchMediaApp = { bounds -> mediaRepository.launchSourceApp(mediaState.source, bounds) },
+                )
+            }
+            if (settings.autoPlayMusicOnStart) {
+                mediaRepository.autoPlayOnStartup(
+                    allowForegroundLaunch = true,
+                    fallbackBounds = null,
+                    onAfterForegroundLaunch = {
+                        if (settings.autoOpenMapsInBase && !isSettingsOpen && !isAppDrawerOpen) {
+                            currentMode = ScreenMode.BASE
+                            windowController.focusSlot(
+                                mode = ScreenMode.BASE,
+                                slot = WindowSlot.BASE_MAP,
+                                settings = settings,
+                                mapPackage = settings.defaultMapApp.packageName,
+                                mediaPackage = mediaRepository.packageForSource(mediaState.source),
+                                launchMediaApp = { bounds -> mediaRepository.launchSourceApp(mediaState.source, bounds) },
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    // Al pulsar el botón Home físico/superior de la radio: volver limpio a Base con Maps abierto
+    LaunchedEffect(homeIntentCount) {
+        if (homeIntentCount <= 0L || !isSettingsLoaded || !settings.onboardingCompleted) return@LaunchedEffect
+        isSettingsOpen = false
+        isAppDrawerOpen = false
+        settingsInitialSection = null
+        showConnectionsPanel = false
+        showConnectionsMenu = false
+        showRadioMenu = false
+        showSystemSettingsMenu = false
+        showZlinkProtectionDialog = false
+        showModeMenu = false
+        currentMode = ScreenMode.BASE
+        scope.launch { pagerState.animateScrollToPage(0) }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (settings.autoBringMapsOnHome && now - lastHomeRestoreMs > 1_600L) {
+            lastHomeRestoreMs = now
+            delay(200L)
+            if (!isSettingsOpen && !isAppDrawerOpen && shortcutPickerSlot == null && !forceOnboarding) {
+                windowController.focusSlot(
+                    mode = ScreenMode.BASE,
+                    slot = WindowSlot.BASE_MAP,
+                    settings = settings,
+                    mapPackage = settings.defaultMapApp.packageName,
+                    mediaPackage = mediaRepository.packageForSource(mediaState.source),
+                    launchMediaApp = { bounds -> mediaRepository.launchSourceApp(mediaState.source, bounds) },
+                )
+            }
+        }
+    }
+
+    // Al encender pantalla (ignición / desbloqueo): reanudar música automática y ubicar Base con Maps
+    LaunchedEffect(screenWakeCount) {
+        if (screenWakeCount <= lastHandledWakeCount || !isSettingsLoaded || !settings.onboardingCompleted) {
+            return@LaunchedEffect
+        }
+        lastHandledWakeCount = screenWakeCount
+        delay(350L)
+        if (settings.autoOpenMapsInBase && !isSettingsOpen && !isAppDrawerOpen) {
+            currentMode = ScreenMode.BASE
+            windowController.focusSlot(
+                mode = ScreenMode.BASE,
+                slot = WindowSlot.BASE_MAP,
+                settings = settings,
+                mapPackage = settings.defaultMapApp.packageName,
+                mediaPackage = mediaRepository.packageForSource(mediaState.source),
+                launchMediaApp = { bounds -> mediaRepository.launchSourceApp(mediaState.source, bounds) },
+            )
+        }
+        if (settings.autoPlayMusicOnStart && !mediaState.isPlaying) {
+            mediaRepository.autoPlayOnStartup(
+                allowForegroundLaunch = true,
+                onAfterForegroundLaunch = {
+                    if (settings.autoOpenMapsInBase && !isSettingsOpen && !isAppDrawerOpen) {
+                        currentMode = ScreenMode.BASE
+                        windowController.focusSlot(
+                            mode = ScreenMode.BASE,
+                            slot = WindowSlot.BASE_MAP,
+                            settings = settings,
+                            mapPackage = settings.defaultMapApp.packageName,
+                            mediaPackage = mediaRepository.packageForSource(mediaState.source),
+                            launchMediaApp = { bounds -> mediaRepository.launchSourceApp(mediaState.source, bounds) },
+                        )
+                    }
+                },
+            )
         }
     }
 
@@ -601,6 +733,22 @@ fun MainLauncherScreen(
                                     statusToast = result.message
                                 }
                             },
+                            onTestAutoPlayMusic = {
+                                scope.launch {
+                                    statusToast = "Probando reproducción automática…"
+                                    val ok = mediaRepository.autoPlayOnStartup(
+                                        allowForegroundLaunch = true,
+                                        onAfterForegroundLaunch = {
+                                            if (!isSettingsOpen) triggerApplyMode(ScreenMode.BASE)
+                                        },
+                                    )
+                                    statusToast = if (ok) {
+                                        "YouTube Music reproduciendo"
+                                    } else {
+                                        "Se envió señal Play a YouTube Music"
+                                    }
+                                }
+                            },
                             onExportBackup = {
                                 runWithStoragePermission {
                                     scope.launch {
@@ -652,7 +800,8 @@ fun MainLauncherScreen(
                                         title = settings.defaultMapApp.label,
                                         subtitle = "Toca para abrir o ubicar en ventana",
                                         icon = LauncherIcons.MapPin,
-                                        onClick = { triggerApplyMode(ScreenMode.BASE) },
+                                        onClick = { focusSingleSlot(ScreenMode.BASE, WindowSlot.BASE_MAP) },
+                                        onMaximizeClick = { maximizePackageFullscreen(settings.defaultMapApp.packageName) },
                                         modifier = Modifier
                                             .weight(1000f)
                                             .fillMaxHeight()
@@ -696,6 +845,9 @@ fun MainLauncherScreen(
                                                 if (idx >= 0) shortcutPickerSlot = idx
                                             },
                                             onOpenLauncherSettings = { isSettingsOpen = true },
+                                            onMaximizeMapsClick = {
+                                                maximizePackageFullscreen(settings.defaultMapApp.packageName)
+                                            },
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .weight(612f),
@@ -713,9 +865,8 @@ fun MainLauncherScreen(
                                             onToggleShuffle = { mediaRepository.toggleShuffle() },
                                             onToggleRepeat = { mediaRepository.toggleRepeat() },
                                             onExpand = {
-                                                if (!mediaRepository.openActiveSourceApp()) {
-                                                    statusToast = "App no instalada: ${mediaState.source.label}"
-                                                }
+                                                val targetPkg = mediaRepository.packageForSource(mediaState.source)
+                                                maximizePackageFullscreen(targetPkg)
                                             },
                                             onExpandLongClick = {
                                                 currentMode = ScreenMode.MULTIMEDIA
@@ -723,9 +874,8 @@ fun MainLauncherScreen(
                                                 triggerApplyMode(ScreenMode.MULTIMEDIA)
                                             },
                                             onOpenSourceApp = {
-                                                if (!mediaRepository.launchSourceApp(mediaState.source)) {
-                                                    statusToast = "App no instalada: ${mediaState.source.label}"
-                                                }
+                                                val targetPkg = mediaRepository.packageForSource(mediaState.source)
+                                                maximizePackageFullscreen(targetPkg)
                                             },
                                             onGrantNotificationAccess = {
                                                 mediaRepository.openNotificationAccessSettings()
@@ -747,9 +897,12 @@ fun MainLauncherScreen(
                                         title = mediaState.source.label,
                                         subtitle = "Toca para abrir ventana multimedia",
                                         icon = LauncherIcons.MusicNote,
-                                        onClick = { triggerApplyMode(ScreenMode.MULTIMEDIA) },
+                                        onClick = { focusSingleSlot(ScreenMode.MULTIMEDIA, WindowSlot.MULTI_MEDIA) },
+                                        onMaximizeClick = {
+                                            maximizePackageFullscreen(mediaRepository.packageForSource(mediaState.source))
+                                        },
                                         modifier = Modifier
-                                            .weight(1196f)
+                                            .weight(1124f)
                                             .fillMaxHeight()
                                             .reportSlotBounds(WindowSlot.MULTI_MEDIA),
                                     )
@@ -757,9 +910,12 @@ fun MainLauncherScreen(
                                         title = settings.defaultMapApp.label,
                                         subtitle = "Toca para ubicar Maps",
                                         icon = LauncherIcons.MapPin,
-                                        onClick = { triggerApplyMode(ScreenMode.MULTIMEDIA) },
+                                        onClick = { focusSingleSlot(ScreenMode.MULTIMEDIA, WindowSlot.MULTI_MAP) },
+                                        onMaximizeClick = {
+                                            maximizePackageFullscreen(settings.defaultMapApp.packageName)
+                                        },
                                         modifier = Modifier
-                                            .weight(568f)
+                                            .weight(640f)
                                             .fillMaxHeight()
                                             .reportSlotBounds(WindowSlot.MULTI_MAP),
                                     )
@@ -1100,6 +1256,50 @@ fun MainLauncherScreen(
                                             .background(Color.White.copy(alpha = 0.05f), subShape)
                                             .border(0.75.dp, colors.glassBorder, subShape)
                                             .clickable {
+                                                showModeMenu = false
+                                                maximizePackageFullscreen(settings.defaultMapApp.packageName)
+                                            }
+                                            .padding(horizontal = 16.dp),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        BasicText(
+                                            text = "${settings.defaultMapApp.label} · Pantalla completa",
+                                            style = ImprezaTypography.gaugeLabel.copy(
+                                                fontSize = 14.sp,
+                                                color = colors.accent,
+                                            ),
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .clip(subShape)
+                                            .background(Color.White.copy(alpha = 0.05f), subShape)
+                                            .border(0.75.dp, colors.glassBorder, subShape)
+                                            .clickable {
+                                                showModeMenu = false
+                                                maximizePackageFullscreen(mediaRepository.packageForSource(mediaState.source))
+                                            }
+                                            .padding(horizontal = 16.dp),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        BasicText(
+                                            text = "${mediaState.source.label} · Pantalla completa",
+                                            style = ImprezaTypography.gaugeLabel.copy(
+                                                fontSize = 14.sp,
+                                                color = colors.accent,
+                                            ),
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .clip(subShape)
+                                            .background(Color.White.copy(alpha = 0.05f), subShape)
+                                            .border(0.75.dp, colors.glassBorder, subShape)
+                                            .clickable {
                                                 currentMode = ScreenMode.BASE
                                                 isSettingsOpen = false
                                                 isAppDrawerOpen = false
@@ -1199,6 +1399,7 @@ private fun WindowPlaceholderPanel(
     subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit = {},
+    onMaximizeClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = ImprezaThemeTokens.colors
@@ -1207,37 +1408,68 @@ private fun WindowPlaceholderPanel(
         cornerRadius = 10.dp,
         showBorder = true,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
                 modifier = Modifier
-                    .size(54.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.accent.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center,
+                    .fillMaxSize()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Image(
-                    imageVector = icon,
-                    contentDescription = title,
-                    colorFilter = ColorFilter.tint(colors.accent),
-                    modifier = Modifier.size(28.dp),
+                Box(
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.accent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        imageVector = icon,
+                        contentDescription = title,
+                        colorFilter = ColorFilter.tint(colors.accent),
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                BasicText(
+                    text = title,
+                    style = ImprezaTypography.greeting.copy(color = colors.text),
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                BasicText(
+                    text = subtitle,
+                    style = ImprezaTypography.trackArtist.copy(color = colors.textMuted),
                 )
             }
-            Spacer(modifier = Modifier.height(10.dp))
-            BasicText(
-                text = title,
-                style = ImprezaTypography.greeting.copy(color = colors.text),
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            BasicText(
-                text = subtitle,
-                style = ImprezaTypography.trackArtist.copy(color = colors.textMuted),
-            )
+            if (onMaximizeClick != null) {
+                val maxShape = RoundedCornerShape(10.dp)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                        .clip(maxShape)
+                        .background(colors.accent.copy(alpha = 0.18f), maxShape)
+                        .border(0.75.dp, colors.accent.copy(alpha = 0.65f), maxShape)
+                        .clickable(onClick = onMaximizeClick)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Image(
+                        imageVector = LauncherIcons.Expand,
+                        contentDescription = "Maximizar",
+                        colorFilter = ColorFilter.tint(colors.accent),
+                        modifier = Modifier.size(16.dp),
+                    )
+                    BasicText(
+                        text = "Pantalla completa",
+                        style = ImprezaTypography.gaugeLabel.copy(
+                            color = colors.accent,
+                            fontSize = 11.sp,
+                        ),
+                    )
+                }
+            }
         }
     }
 }

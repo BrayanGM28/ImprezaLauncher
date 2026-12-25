@@ -1,10 +1,10 @@
 # PROGRESO — ImprezaLauncher
-Última actualización: 2026-12-24 · v0.4.2 (`versionCode 7`, `build-11`)
+Última actualización: 2026-12-25 · v0.5.0 (`versionCode 8`, `build-12`)
 
 ## Estado general
 Hitos base (M0–M9) completados y en validación continua sobre el radio real TS10 K706 (`2000×1200 px`, Android 10 API 29):
-- **v0.4.1 (`build-10`):** actualización sobre firma persistente funcional, medidas reales de ventana (`Rect(188, 154 - 1188, 1176)` en Base), teclado sin aplastar la UI, botón directo a `CarSettings`, reproductor a pantalla completa, tema Subaru MFD, HP/Nm tipo OBDPulse y menú de mantenimiento de 3 pestañas.
-- **v0.4.2 (`build-11`):** corrección de recuperación multi-ventana (`FreeformAnchorActivity` + `am stack move-task` para rescatar tareas atrapadas en `pinned`/PiP o `fullscreen`, bloqueo opcional de PiP para Maps con `appops`, parser multilínea de `am stack list` / `dumpsys activity activities`, reinicio limpio `-S` de respaldo para apps no-Maps y `setLaunchWindowingMode(5)` en `LaunchBounds`).
+- **v0.4.2 (`build-11`):** Maps en Base funcionando con geometría real (`Rect(188, 154 - 1188, 1176)`), rescate multi-stack ADB, bloqueo PiP para Maps y parser multilínea.
+- **v0.5.0 (`build-12`):** reproducción automática de YouTube Music al encender/despertar pantalla (`autoPlayMusicOnStart`), regreso automático a Base con Maps al pulsar **Home** o arrancar el carro (`homeIntentCounter` + `screenWakeCounter`), reparación de **Multimedia + Maps** (lanzamiento escalonado en `LaunchBounds`, ancho ≥ 320 dp y toque individual por recuadro), botones **Pantalla completa** para Maps y Música (`setLaunchWindowingMode(1)` + ADB fullscreen), rediseño completo de **Pico y placa** (modo semanal simple para tu dígito + Bogotá Par/Impar) y selector **Calendario** visual en **Mantenimiento** (servicios, recordatorios y SOAT/Tecnomecánica).
 
 ## Hitos
 - [x] M0 Proyecto Gradle, tema/tokens, fuentes (respaldo sans-serif), manifest HOME, `PROGRESO.md`, paquete confirmado `com.bguerrero.imprezalauncher` (estado: hecho en código — pendiente compilar en CI)

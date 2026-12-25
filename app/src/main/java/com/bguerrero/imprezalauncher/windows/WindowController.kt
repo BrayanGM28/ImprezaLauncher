@@ -46,6 +46,7 @@ interface WindowController {
     val labState: StateFlow<WindowLabState>
 
     fun updateMeasuredRect(slot: WindowSlot, rect: Rect)
+    fun hasMeasuredSlot(slot: WindowSlot): Boolean
     suspend fun testAdbConnection(port: Int): WindowOperationResult
     suspend fun refreshTasks(port: Int): WindowOperationResult
     fun selectTask(taskId: Int)
@@ -57,6 +58,19 @@ interface WindowController {
         mediaPackage: String,
     ): WindowOperationResult
     suspend fun setMapsPipAllowed(port: Int, allowed: Boolean): WindowOperationResult
+    suspend fun focusSlot(
+        mode: ScreenMode,
+        slot: WindowSlot,
+        settings: LauncherSettings,
+        mapPackage: String,
+        mediaPackage: String,
+        launchMediaApp: (Rect?) -> Boolean,
+    ): WindowOperationResult
+    suspend fun openPackageFullscreen(
+        packageName: String,
+        settings: LauncherSettings,
+        launchOverride: (() -> Boolean)? = null,
+    ): WindowOperationResult
     suspend fun applyMode(
         mode: ScreenMode,
         settings: LauncherSettings,
@@ -88,6 +102,8 @@ class DefaultWindowController(
             measuredSlots = measuredSlots + (slot to Rect(rect))
         }
     }
+
+    override fun hasMeasuredSlot(slot: WindowSlot): Boolean = measuredSlots.containsKey(slot)
 
     private fun logWin(msg: String) {
         logger?.log("WIN", msg)
@@ -223,6 +239,120 @@ class DefaultWindowController(
         }
     }
 
+    override suspend fun focusSlot(
+        mode: ScreenMode,
+        slot: WindowSlot,
+        settings: LauncherSettings,
+        mapPackage: String,
+        mediaPackage: String,
+        launchMediaApp: (Rect?) -> Boolean,
+    ): WindowOperationResult {
+        val dm = appContext.resources.displayMetrics
+        val placements = WindowLayouts.placements(
+            mode = mode,
+            mapPackage = mapPackage,
+            mediaPackage = mediaPackage,
+            settings = settings,
+            measuredSlots = measuredSlots,
+            displayWidthPx = dm.widthPixels,
+            displayHeightPx = dm.heightPixels,
+            density = dm.density,
+        )
+        val targetPkg = if (slot == WindowSlot.MULTI_MEDIA) mediaPackage else mapPackage
+        val targetPlacement = placements.firstOrNull { it.packageName == targetPkg }
+            ?: return reportFailure("No hay rectángulo medido para este panel.")
+        val strategy = WindowModeStrategies.forSetting(settings.windowStrategy)
+        logWin("focusSlot(${mode.name}, ${slot.name}, strategy=${settings.windowStrategy.name}, target=$targetPkg->${targetPlacement.bounds})")
+
+        if (strategy.requiresAdbResize) {
+            try {
+                val report = withTaskQueryRateLimit {
+                    adbClient.applyWindowLayouts(
+                        port = settings.adbLocalPort,
+                        targets = listOf(AdbResizeTarget(targetPkg, targetPlacement.bounds)),
+                        blockMapsPip = settings.blockMapsPipInWindows,
+                        componentResolver = { pkg ->
+                            appContext.packageManager.getLaunchIntentForPackage(pkg)?.component?.flattenToShortString()
+                        },
+                        log = ::logWin,
+                    )
+                }
+                val message = report.messages.joinToString(" · ").ifBlank { "Ventana actualizada." }
+                _labState.value = _labState.value.copy(
+                    isBusy = false,
+                    adbConnected = true,
+                    message = message,
+                    tasks = report.tasks,
+                )
+                return WindowOperationResult(report.successfulResizes == 1, message)
+            } catch (error: IOException) {
+                logWin("focusSlot ADB fallback to LaunchBounds: ${error.message}")
+                // Si ADB no está activo aún (p. ej. tras reiniciar el radio), intentar LaunchBounds antes de fallar
+                val bounds = targetPlacement.bounds
+                val ok = withContext(Dispatchers.Main.immediate) {
+                    if (slot == WindowSlot.MULTI_MEDIA) {
+                        launchMediaApp(bounds)
+                    } else {
+                        launchPackage(targetPkg, bounds)
+                    }
+                }
+                return if (ok) {
+                    WindowOperationResult(true, "Ventana abierta (respaldo LaunchBounds).")
+                } else {
+                    reportFailure("No se pudo abrir $targetPkg.")
+                }
+            }
+        }
+
+        val err = withContext(Dispatchers.Main.immediate) {
+            try {
+                val bounds = targetPlacement.bounds.takeIf { strategy.useLaunchBounds }
+                val ok = if (slot == WindowSlot.MULTI_MEDIA) {
+                    launchMediaApp(bounds)
+                } else {
+                    launchPackage(targetPkg, bounds)
+                }
+                if (ok) null else "No se pudo abrir la aplicación seleccionada."
+            } catch (error: ActivityNotFoundException) {
+                error.message ?: "No se encontró la actividad de la app."
+            } catch (error: SecurityException) {
+                error.message ?: "Android bloqueó el inicio de la ventana."
+            }
+        }
+        return if (err != null) reportFailure(err) else WindowOperationResult(true, "Ventana actualizada.")
+    }
+
+    override suspend fun openPackageFullscreen(
+        packageName: String,
+        settings: LauncherSettings,
+        launchOverride: (() -> Boolean)?,
+    ): WindowOperationResult {
+        logWin("openPackageFullscreen($packageName, strategy=${settings.windowStrategy.name})")
+        val started = withContext(Dispatchers.Main.immediate) {
+            if (launchOverride != null) {
+                launchOverride()
+            } else {
+                launchPackageFullscreen(packageName)
+            }
+        }
+        if (!started) {
+            return reportFailure("No se pudo abrir $packageName a pantalla completa.")
+        }
+        if (settings.windowStrategy == WindowStrategy.LOCAL_ADB) {
+            runCatching {
+                adbClient.movePackageToFullscreen(
+                    port = settings.adbLocalPort,
+                    packageName = packageName,
+                    componentResolver = { pkg ->
+                        appContext.packageManager.getLaunchIntentForPackage(pkg)?.component?.flattenToShortString()
+                    },
+                    log = ::logWin,
+                )
+            }
+        }
+        return WindowOperationResult(true, "Abriendo en pantalla completa")
+    }
+
     override suspend fun applyMode(
         mode: ScreenMode,
         settings: LauncherSettings,
@@ -293,16 +423,19 @@ class DefaultWindowController(
 
         val launchError = withContext(Dispatchers.Main.immediate) {
             try {
-                val mapPlacement = placements.firstOrNull { it.packageName == mapPackage }
-                if (mapPlacement != null && !launchPackage(mapPackage, mapPlacement.bounds.takeIf { strategy.useLaunchBounds })) {
-                    return@withContext "Maps no está instalado o no tiene actividad de inicio."
-                }
                 if (mode == ScreenMode.MULTIMEDIA) {
+                    // En LaunchBounds, abrir primero Multimedia y luego Maps con pausa breve
+                    // para que Android 10 posicione ambas ventanas freeform sin tapar Maps
                     val mediaPlacement = placements.firstOrNull { it.packageName == mediaPackage }
                         ?: return@withContext "No se definió el rectángulo multimedia."
                     if (!launchMediaApp(mediaPlacement.bounds.takeIf { strategy.useLaunchBounds })) {
                         return@withContext "No se pudo abrir la app multimedia seleccionada."
                     }
+                    delay(360L)
+                }
+                val mapPlacement = placements.firstOrNull { it.packageName == mapPackage }
+                if (mapPlacement != null && !launchPackage(mapPackage, mapPlacement.bounds.takeIf { strategy.useLaunchBounds })) {
+                    return@withContext "Maps no está instalado o no tiene actividad de inicio."
                 }
                 null
             } catch (error: ActivityNotFoundException) {
@@ -326,10 +459,17 @@ class DefaultWindowController(
         val intent = appContext.packageManager.getLaunchIntentForPackage(packageName) ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (bounds == null) {
-            appContext.startActivity(intent)
+            appContext.startActivity(intent, FreeformActivityOptions.buildFullscreenBundle())
         } else {
             appContext.startActivity(intent, FreeformActivityOptions.buildBundle(bounds))
         }
+        return true
+    }
+
+    private fun launchPackageFullscreen(packageName: String): Boolean {
+        val intent = appContext.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        appContext.startActivity(intent, FreeformActivityOptions.buildFullscreenBundle())
         return true
     }
 
@@ -417,7 +557,7 @@ private object WindowLayouts {
                 listOf(WindowPlacement(mapPackage, applyOffsets(baseMapRect, settings, screenW, screenH)))
             }
             ScreenMode.MULTIMEDIA -> {
-                val mediaW = (usableW * (1196f / 1764f)).roundToInt()
+                val mediaW = (usableW * (1124f / 1764f)).roundToInt()
                 val mediaRect = measuredSlots[WindowSlot.MULTI_MEDIA] ?: Rect(
                     content.left,
                     content.top,

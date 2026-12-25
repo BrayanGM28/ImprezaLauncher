@@ -37,6 +37,7 @@ class LauncherForegroundService : Service() {
                     app.obdRepository.setUiVisible(true)
                     app.mediaRepository.setUiVisible(true)
                     app.connectivityRepository.refresh()
+                    app.notifyScreenWake()
                     app.logger.log("POWER", "Pantalla encendida: servicios reanudados")
                 }
             }
