@@ -135,6 +135,9 @@ class AppCatalogRepository(private val context: Context) {
                 val opts = FreeformActivityOptions.buildBundle(adjusted)
                 context.startActivity(intent, opts)
             } else {
+                if (forceFullscreen) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                }
                 context.startActivity(intent, FreeformActivityOptions.buildFullscreenBundle())
             }
             true

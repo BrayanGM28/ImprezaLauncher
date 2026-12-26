@@ -47,6 +47,13 @@ interface WindowController {
 
     fun updateMeasuredRect(slot: WindowSlot, rect: Rect)
     fun hasMeasuredSlot(slot: WindowSlot): Boolean
+    fun boundsForSlot(
+        mode: ScreenMode,
+        slot: WindowSlot,
+        settings: LauncherSettings,
+        mapPackage: String,
+        mediaPackage: String,
+    ): Rect?
     suspend fun testAdbConnection(port: Int): WindowOperationResult
     suspend fun refreshTasks(port: Int): WindowOperationResult
     fun selectTask(taskId: Int)
@@ -104,6 +111,28 @@ class DefaultWindowController(
     }
 
     override fun hasMeasuredSlot(slot: WindowSlot): Boolean = measuredSlots.containsKey(slot)
+
+    override fun boundsForSlot(
+        mode: ScreenMode,
+        slot: WindowSlot,
+        settings: LauncherSettings,
+        mapPackage: String,
+        mediaPackage: String,
+    ): Rect? {
+        val dm = appContext.resources.displayMetrics
+        val pkg = if (slot == WindowSlot.MULTI_MEDIA) mediaPackage else mapPackage
+        return WindowLayouts.boundsForPackage(
+            mode = mode,
+            packageName = pkg,
+            mapPackage = mapPackage,
+            mediaPackage = mediaPackage,
+            settings = settings,
+            measuredSlots = measuredSlots,
+            displayWidthPx = dm.widthPixels,
+            displayHeightPx = dm.heightPixels,
+            density = dm.density,
+        )
+    }
 
     private fun logWin(msg: String) {
         logger?.log("WIN", msg)
@@ -409,41 +438,37 @@ class DefaultWindowController(
                 )
                 return WindowOperationResult(report.successfulResizes == placements.size, message)
             } catch (error: IOException) {
-                // Si ADB aún no está autorizado o conectado, informar sin secuestrar la pantalla con apps a pantalla completa
-                val msg = "Autoriza ADB local en Ajustes → Diagnóstico para abrir ventanas flotantes (${error.message ?: "sin conexión"})"
-                logWin("applyMode ADB ERR: $msg")
-                _labState.value = _labState.value.copy(
-                    isBusy = false,
-                    adbConnected = false,
-                    message = msg,
+                // Si ADB aún no está activo tras reiniciar, respaldar limpiamente con LaunchBounds
+                logWin("applyMode ADB fallback to LaunchBounds: ${error.message}")
+                val launchErr = launchWithBoundsFallback(
+                    mode = mode,
+                    placements = placements,
+                    mapPackage = mapPackage,
+                    mediaPackage = mediaPackage,
+                    useLaunchBounds = true,
+                    launchMediaApp = launchMediaApp,
                 )
-                return WindowOperationResult(false, msg)
+                return if (launchErr != null) {
+                    reportFailure(launchErr)
+                } else {
+                    _labState.value = _labState.value.copy(
+                        isBusy = false,
+                        adbConnected = false,
+                        message = "Modo ${mode.label}: ventanas abiertas (respaldo LaunchBounds).",
+                    )
+                    WindowOperationResult(true, "Modo ${mode.label}: ventanas abiertas (respaldo LaunchBounds).")
+                }
             }
         }
 
-        val launchError = withContext(Dispatchers.Main.immediate) {
-            try {
-                if (mode == ScreenMode.MULTIMEDIA) {
-                    // En LaunchBounds, abrir primero Multimedia y luego Maps con pausa breve
-                    // para que Android 10 posicione ambas ventanas freeform sin tapar Maps
-                    val mediaPlacement = placements.firstOrNull { it.packageName == mediaPackage }
-                        ?: return@withContext "No se definió el rectángulo multimedia."
-                    if (!launchMediaApp(mediaPlacement.bounds.takeIf { strategy.useLaunchBounds })) {
-                        return@withContext "No se pudo abrir la app multimedia seleccionada."
-                    }
-                    delay(360L)
-                }
-                val mapPlacement = placements.firstOrNull { it.packageName == mapPackage }
-                if (mapPlacement != null && !launchPackage(mapPackage, mapPlacement.bounds.takeIf { strategy.useLaunchBounds })) {
-                    return@withContext "Maps no está instalado o no tiene actividad de inicio."
-                }
-                null
-            } catch (error: ActivityNotFoundException) {
-                error.message ?: "No se encontró la actividad de la app."
-            } catch (error: SecurityException) {
-                error.message ?: "Android bloqueó el inicio de una ventana."
-            }
-        }
+        val launchError = launchWithBoundsFallback(
+            mode = mode,
+            placements = placements,
+            mapPackage = mapPackage,
+            mediaPackage = mediaPackage,
+            useLaunchBounds = strategy.useLaunchBounds,
+            launchMediaApp = launchMediaApp,
+        )
 
         if (launchError != null) return reportFailure(launchError)
         val message = if (strategy.useLaunchBounds) {
@@ -455,10 +480,40 @@ class DefaultWindowController(
         return WindowOperationResult(true, message)
     }
 
+    private suspend fun launchWithBoundsFallback(
+        mode: ScreenMode,
+        placements: List<WindowPlacement>,
+        mapPackage: String,
+        mediaPackage: String,
+        useLaunchBounds: Boolean,
+        launchMediaApp: (Rect?) -> Boolean,
+    ): String? = withContext(Dispatchers.Main.immediate) {
+        try {
+            if (mode == ScreenMode.MULTIMEDIA) {
+                val mediaPlacement = placements.firstOrNull { it.packageName == mediaPackage }
+                    ?: return@withContext "No se definió el rectángulo multimedia."
+                if (!launchMediaApp(mediaPlacement.bounds.takeIf { useLaunchBounds })) {
+                    return@withContext "No se pudo abrir la app multimedia seleccionada."
+                }
+                delay(380L)
+            }
+            val mapPlacement = placements.firstOrNull { it.packageName == mapPackage }
+            if (mapPlacement != null && !launchPackage(mapPackage, mapPlacement.bounds.takeIf { useLaunchBounds })) {
+                return@withContext "Maps no está instalado o no tiene actividad de inicio."
+            }
+            null
+        } catch (error: ActivityNotFoundException) {
+            error.message ?: "No se encontró la actividad de la app."
+        } catch (error: SecurityException) {
+            error.message ?: "Android bloqueó el inicio de una ventana."
+        }
+    }
+
     private fun launchPackage(packageName: String, bounds: Rect?): Boolean {
         val intent = appContext.packageManager.getLaunchIntentForPackage(packageName) ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (bounds == null) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
             appContext.startActivity(intent, FreeformActivityOptions.buildFullscreenBundle())
         } else {
             appContext.startActivity(intent, FreeformActivityOptions.buildBundle(bounds))
@@ -468,7 +523,11 @@ class DefaultWindowController(
 
     private fun launchPackageFullscreen(packageName: String): Boolean {
         val intent = appContext.packageManager.getLaunchIntentForPackage(packageName) ?: return false
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        intent.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+                Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
+        )
         appContext.startActivity(intent, FreeformActivityOptions.buildFullscreenBundle())
         return true
     }
@@ -557,7 +616,7 @@ private object WindowLayouts {
                 listOf(WindowPlacement(mapPackage, applyOffsets(baseMapRect, settings, screenW, screenH)))
             }
             ScreenMode.MULTIMEDIA -> {
-                val mediaW = (usableW * (1124f / 1764f)).roundToInt()
+                val mediaW = (usableW * (1152f / 1764f)).roundToInt()
                 val mediaRect = measuredSlots[WindowSlot.MULTI_MEDIA] ?: Rect(
                     content.left,
                     content.top,

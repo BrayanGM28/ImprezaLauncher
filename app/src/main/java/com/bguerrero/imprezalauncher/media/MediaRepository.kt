@@ -1,5 +1,6 @@
 package com.bguerrero.imprezalauncher.media
 
+import android.app.SearchManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -17,6 +18,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import androidx.compose.ui.graphics.ImageBitmap
@@ -641,18 +643,23 @@ class MediaRepository(
         bounds: Rect? = null,
         forceFullscreen: Boolean = false,
     ): Boolean {
+        val reuseBreakingFlags = if (forceFullscreen || bounds != null) {
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+        } else {
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+        }
         val explicit = componentForSource(source)
         if (explicit != null) {
             val intent = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_LAUNCHER)
                 component = explicit
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                addFlags(reuseBreakingFlags)
             }
             if (tryStart(intent, bounds, forceFullscreen)) return true
         }
         val pkg = packageForSource(source)
         val fallback = context.packageManager.getLaunchIntentForPackage(pkg)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            addFlags(reuseBreakingFlags)
         }
         return fallback != null && tryStart(fallback, bounds, forceFullscreen)
     }
@@ -676,7 +683,7 @@ class MediaRepository(
         logger?.log("MEDIA", "autoPlayOnStartup: enviando señal Play en segundo plano a YouTube Music")
         dispatchPlaySignalToPackage(pkg)
 
-        repeat(4) {
+        repeat(3) {
             delay(450L)
             refreshSessions()
             if (isPackageActivelyPlaying(pkg)) {
@@ -691,20 +698,44 @@ class MediaRepository(
         val launched = launchSourceApp(MediaSourceId.YOUTUBE_MUSIC, bounds = fallbackBounds, forceFullscreen = false)
         if (!launched) return false
 
-        delay(1_650L)
-        dispatchPlaySignalToPackage(pkg)
-        repeat(3) {
-            delay(500L)
+        // Esperar a que pase la pantalla de carga inicial (~2.8 s en TS10) antes de enviar Play
+        delay(2_800L)
+        for (attempt in 0 until 6) {
+            dispatchPlaySignalToPackage(pkg)
+            delay(750L)
             refreshSessions()
             if (isPackageActivelyPlaying(pkg)) {
-                logger?.log("MEDIA", "autoPlayOnStartup: reproducción activa tras arranque; restaurando vista")
+                logger?.log("MEDIA", "autoPlayOnStartup: reproducción activa en intento #${attempt + 1}; restaurando Base")
                 onAfterForegroundLaunch()
                 return true
             }
+            // Si tras ~5 s sigue sin cola activa, pedir reproducción directa de Mi Supermix
+            if (attempt == 2) {
+                tryPlayFromSearchFallback(pkg)
+                delay(700L)
+                refreshSessions()
+                if (isPackageActivelyPlaying(pkg)) {
+                    logger?.log("MEDIA", "autoPlayOnStartup: reproducción iniciada por fallback de búsqueda; restaurando Base")
+                    onAfterForegroundLaunch()
+                    return true
+                }
+            }
         }
 
+        logger?.log("MEDIA", "autoPlayOnStartup: fin de espera; restaurando Base")
         onAfterForegroundLaunch()
         return false
+    }
+
+    private fun tryPlayFromSearchFallback(packageName: String) {
+        runCatching {
+            val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                setPackage(packageName)
+                putExtra(SearchManager.QUERY, "Mi Supermix")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
     }
 
     private fun isPackageActivelyPlaying(packageName: String): Boolean {
@@ -726,7 +757,7 @@ class MediaRepository(
         return false
     }
 
-    private fun dispatchPlaySignalToPackage(packageName: String) {
+    private suspend fun dispatchPlaySignalToPackage(packageName: String) {
         val manager = sessionManager
         if (hasNotificationAccess() && manager != null) {
             runCatching {
@@ -745,9 +776,8 @@ class MediaRepository(
             }
         }
 
-        val now = SystemClock.uptimeMillis()
-        val downEvent = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY, 0)
-        val upEvent = KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY, 0)
+        val downTime = SystemClock.uptimeMillis()
+        val downEvent = KeyEvent(downTime, downTime, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY, 0)
 
         runCatching {
             val receivers = context.packageManager.queryBroadcastReceivers(
@@ -763,6 +793,23 @@ class MediaRepository(
                         putExtra(Intent.EXTRA_KEY_EVENT, downEvent)
                     },
                 )
+            }
+        }
+
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        runCatching { audio?.dispatchMediaKeyEvent(downEvent) }
+        delay(55L)
+        val upTime = SystemClock.uptimeMillis()
+        val upEvent = KeyEvent(downTime, upTime, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY, 0)
+
+        runCatching {
+            val receivers = context.packageManager.queryBroadcastReceivers(
+                Intent(Intent.ACTION_MEDIA_BUTTON).setPackage(packageName),
+                0,
+            )
+            for (info in receivers) {
+                val ai = info.activityInfo ?: continue
+                val comp = ComponentName(ai.packageName, ai.name)
                 context.sendBroadcast(
                     Intent(Intent.ACTION_MEDIA_BUTTON).apply {
                         component = comp
@@ -771,12 +818,7 @@ class MediaRepository(
                 )
             }
         }
-
-        runCatching {
-            val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            audio?.dispatchMediaKeyEvent(downEvent)
-            audio?.dispatchMediaKeyEvent(upEvent)
-        }
+        runCatching { audio?.dispatchMediaKeyEvent(upEvent) }
     }
 
     fun openNotificationAccessSettings() {

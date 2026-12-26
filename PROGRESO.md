@@ -1,10 +1,10 @@
 # PROGRESO — ImprezaLauncher
-Última actualización: 2026-12-25 · v0.5.0 (`versionCode 8`, `build-12`)
+Última actualización: 2026-12-25 · v0.5.1 (`versionCode 9`, `build-14`)
 
 ## Estado general
 Hitos base (M0–M9) completados y en validación continua sobre el radio real TS10 K706 (`2000×1200 px`, Android 10 API 29):
-- **v0.4.2 (`build-11`):** Maps en Base funcionando con geometría real (`Rect(188, 154 - 1188, 1176)`), rescate multi-stack ADB, bloqueo PiP para Maps y parser multilínea.
-- **v0.5.0 (`build-12`):** reproducción automática de YouTube Music al encender/despertar pantalla (`autoPlayMusicOnStart`), regreso automático a Base con Maps al pulsar **Home** o arrancar el carro (`homeIntentCounter` + `screenWakeCounter`), reparación de **Multimedia + Maps** (lanzamiento escalonado en `LaunchBounds`, ancho ≥ 320 dp y toque individual por recuadro), botones **Pantalla completa** para Maps y Música (`setLaunchWindowingMode(1)` + ADB fullscreen), rediseño completo de **Pico y placa** (modo semanal simple para tu dígito + Bogotá Par/Impar) y selector **Calendario** visual en **Mantenimiento** (servicios, recordatorios y SOAT/Tecnomecánica).
+- **v0.5.0 (`build-13`):** auto-play YT Music, regreso a Base con Home, Multimedia + Maps lado a lado, botones Pantalla completa, Pico y placa mejorado y calendario en Mantenimiento.
+- **v0.5.1 (`build-14`):** ajuste de secuencia de arranque (primero auto-play YT Music con espera real de carga + fallback `Mi Supermix` en recuadro libre sin cubrir arranque de Maps, luego Base con Maps), `FLAG_ACTIVITY_MULTIPLE_TASK` para maximizar y redimensionar YT Music en modo `LaunchBounds`, respaldo automático de `LOCAL_ADB` a `LaunchBounds` si port `9876` cerró al reiniciar, y proporción `1152f / 612f` en Multimedia.
 
 ## Hitos
 - [x] M0 Proyecto Gradle, tema/tokens, fuentes (respaldo sans-serif), manifest HOME, `PROGRESO.md`, paquete confirmado `com.bguerrero.imprezalauncher` (estado: hecho en código — pendiente compilar en CI)

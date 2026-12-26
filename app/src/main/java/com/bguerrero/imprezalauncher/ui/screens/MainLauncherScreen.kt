@@ -367,34 +367,36 @@ fun MainLauncherScreen(
                 if (windowController.hasMeasuredSlot(WindowSlot.BASE_MAP)) return@repeat
                 delay(75L)
             }
-            if (settings.autoOpenMapsInBase) {
-                currentMode = ScreenMode.BASE
-                windowController.applyMode(
-                    mode = ScreenMode.BASE,
+            val restoreBaseMaps: suspend () -> Unit = {
+                if (settings.autoOpenMapsInBase && !isSettingsOpen && !isAppDrawerOpen) {
+                    currentMode = ScreenMode.BASE
+                    windowController.focusSlot(
+                        mode = ScreenMode.BASE,
+                        slot = WindowSlot.BASE_MAP,
+                        settings = settings,
+                        mapPackage = settings.defaultMapApp.packageName,
+                        mediaPackage = mediaRepository.packageForSource(mediaState.source),
+                        launchMediaApp = { bounds -> mediaRepository.launchSourceApp(mediaState.source, bounds) },
+                    )
+                }
+            }
+            if (settings.autoPlayMusicOnStart) {
+                val mediaFallbackBounds = windowController.boundsForSlot(
+                    mode = ScreenMode.MULTIMEDIA,
+                    slot = WindowSlot.MULTI_MEDIA,
                     settings = settings,
                     mapPackage = settings.defaultMapApp.packageName,
                     mediaPackage = mediaRepository.packageForSource(mediaState.source),
-                    launchMediaApp = { bounds -> mediaRepository.launchSourceApp(mediaState.source, bounds) },
                 )
-            }
-            if (settings.autoPlayMusicOnStart) {
+                // Arrancar YouTube Music primero para no interrumpir la carga inicial de Maps
                 mediaRepository.autoPlayOnStartup(
                     allowForegroundLaunch = true,
-                    fallbackBounds = null,
-                    onAfterForegroundLaunch = {
-                        if (settings.autoOpenMapsInBase && !isSettingsOpen && !isAppDrawerOpen) {
-                            currentMode = ScreenMode.BASE
-                            windowController.focusSlot(
-                                mode = ScreenMode.BASE,
-                                slot = WindowSlot.BASE_MAP,
-                                settings = settings,
-                                mapPackage = settings.defaultMapApp.packageName,
-                                mediaPackage = mediaRepository.packageForSource(mediaState.source),
-                                launchMediaApp = { bounds -> mediaRepository.launchSourceApp(mediaState.source, bounds) },
-                            )
-                        }
-                    },
+                    fallbackBounds = mediaFallbackBounds,
+                    onAfterForegroundLaunch = { restoreBaseMaps() },
                 )
+                restoreBaseMaps()
+            } else {
+                restoreBaseMaps()
             }
         }
     }
@@ -414,9 +416,9 @@ fun MainLauncherScreen(
         currentMode = ScreenMode.BASE
         scope.launch { pagerState.animateScrollToPage(0) }
         val now = android.os.SystemClock.elapsedRealtime()
-        if (settings.autoBringMapsOnHome && now - lastHomeRestoreMs > 1_600L) {
+        if (settings.autoBringMapsOnHome && now - lastHomeRestoreMs > 1_200L) {
             lastHomeRestoreMs = now
-            delay(200L)
+            delay(150L)
             if (!isSettingsOpen && !isAppDrawerOpen && shortcutPickerSlot == null && !forceOnboarding) {
                 windowController.focusSlot(
                     mode = ScreenMode.BASE,
@@ -902,7 +904,7 @@ fun MainLauncherScreen(
                                             maximizePackageFullscreen(mediaRepository.packageForSource(mediaState.source))
                                         },
                                         modifier = Modifier
-                                            .weight(1124f)
+                                            .weight(1152f)
                                             .fillMaxHeight()
                                             .reportSlotBounds(WindowSlot.MULTI_MEDIA),
                                     )
@@ -915,7 +917,7 @@ fun MainLauncherScreen(
                                             maximizePackageFullscreen(settings.defaultMapApp.packageName)
                                         },
                                         modifier = Modifier
-                                            .weight(640f)
+                                            .weight(612f)
                                             .fillMaxHeight()
                                             .reportSlotBounds(WindowSlot.MULTI_MAP),
                                     )
