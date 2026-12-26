@@ -712,9 +712,10 @@ class MediaRepository(
         if (curCtrl?.packageName == packageName && isControllerPlaying(curCtrl)) {
             return true
         }
-        if (hasNotificationAccess() && sessionManager != null) {
+        val manager = sessionManager
+        if (hasNotificationAccess() && manager != null) {
             runCatching {
-                val match = sessionManager.getActiveSessions(listenerComponent)
+                val match = manager.getActiveSessions(listenerComponent)
                     .firstOrNull { it.packageName == packageName }
                 if (match != null && isControllerPlaying(match)) {
                     handleSessionsChanged(listOf(match))
@@ -726,9 +727,10 @@ class MediaRepository(
     }
 
     private fun dispatchPlaySignalToPackage(packageName: String) {
-        if (hasNotificationAccess() && sessionManager != null) {
+        val manager = sessionManager
+        if (hasNotificationAccess() && manager != null) {
             runCatching {
-                val ytCtrl = sessionManager.getActiveSessions(listenerComponent)
+                val ytCtrl = manager.getActiveSessions(listenerComponent)
                     .firstOrNull { it.packageName == packageName }
                 ytCtrl?.transportControls?.play()
             }
