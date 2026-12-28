@@ -1,10 +1,13 @@
 # PROGRESO — ImprezaLauncher
-Última actualización: 2026-12-25 · v0.5.1 (`versionCode 9`, `build-14`)
+Última actualización: 2026-12-27 · v0.5.2 (`versionCode 10`, `build-15`)
 
 ## Estado general
 Hitos base (M0–M9) completados y en validación continua sobre el radio real TS10 K706 (`2000×1200 px`, Android 10 API 29):
-- **v0.5.0 (`build-13`):** auto-play YT Music, regreso a Base con Home, Multimedia + Maps lado a lado, botones Pantalla completa, Pico y placa mejorado y calendario en Mantenimiento.
-- **v0.5.1 (`build-14`):** ajuste de secuencia de arranque (primero auto-play YT Music con espera real de carga + fallback `Mi Supermix` en recuadro libre sin cubrir arranque de Maps, luego Base con Maps), `FLAG_ACTIVITY_MULTIPLE_TASK` para maximizar y redimensionar YT Music en modo `LaunchBounds`, respaldo automático de `LOCAL_ADB` a `LaunchBounds` si port `9876` cerró al reiniciar, y proporción `1152f / 612f` en Multimedia.
+- **v0.5.1 (`build-14`):** secuencia de arranque, retry autoplay y `MULTIPLE_TASK`.
+- **v0.5.2 (`build-15`):**
+  - Auto-play **100 % en segundo plano (headless)** mediante `MediaBrowser` (`MediaBrowserService`), `MediaSessionManager`, broadcast de widget y `KEYCODE_MEDIA_PLAY` sin abrir la ventana de YouTube Music encima del launcher al encender el carro.
+  - Eliminado el botón de maximizar Maps del panel OBD y tarjetas de ventana; lanzar **Maps desde el cajón de Apps** lo abre a pantalla completa (`openPackageFullscreen`), mientras Base y Multimedia lo mantienen en sus recuadros (relanzando limpiamente con `-S` en ADB y `FLAG_ACTIVITY_CLEAR_TASK` en LaunchBounds).
+  - Elevación automática del launcher (`REORDER_TASKS` + `CATEGORY_HOME` con supresión de auto-restaurado) al abrir **Apps**, **Ajustes del launcher**, **Accesos** o **Conexiones** para que Google Maps flotante no quede encima de los menús.
 
 ## Hitos
 - [x] M0 Proyecto Gradle, tema/tokens, fuentes (respaldo sans-serif), manifest HOME, `PROGRESO.md`, paquete confirmado `com.bguerrero.imprezalauncher` (estado: hecho en código — pendiente compilar en CI)

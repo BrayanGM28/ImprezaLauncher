@@ -189,6 +189,7 @@ data class LauncherSettings(
     // 11. Música
     val xuperPackageName: String = "com.netxxus.vip",
     val autoPlayMusicOnStart: Boolean = true,
+    val autoPlayAllowForegroundFallback: Boolean = false,
 
     // Asistente inicial (omitible)
     val onboardingCompleted: Boolean = false,
@@ -276,6 +277,7 @@ data class LauncherSettings(
 
         obj.put("xuperPackageName", xuperPackageName)
         obj.put("autoPlayMusicOnStart", autoPlayMusicOnStart)
+        obj.put("autoPlayAllowForegroundFallback", autoPlayAllowForegroundFallback)
         obj.put("onboardingCompleted", onboardingCompleted)
         val shortcutsArr = JSONArray()
         shortcutPackages.forEach { shortcutsArr.put(it) }
@@ -433,6 +435,10 @@ data class LauncherSettings(
                     windowOffsetBottomPx = obj.optInt("windowOffsetBottomPx", defaults.windowOffsetBottomPx),
                     xuperPackageName = obj.optString("xuperPackageName", defaults.xuperPackageName),
                     autoPlayMusicOnStart = obj.optBoolean("autoPlayMusicOnStart", defaults.autoPlayMusicOnStart),
+                    autoPlayAllowForegroundFallback = obj.optBoolean(
+                        "autoPlayAllowForegroundFallback",
+                        defaults.autoPlayAllowForegroundFallback,
+                    ),
                     onboardingCompleted = obj.optBoolean("onboardingCompleted", defaults.onboardingCompleted),
                     shortcutPackages = if (shortcutsList.size == 6) shortcutsList else defaults.shortcutPackages,
                     hiddenPackages = hiddenSet,

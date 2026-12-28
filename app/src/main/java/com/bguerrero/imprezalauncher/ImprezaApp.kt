@@ -67,6 +67,20 @@ class ImprezaApp : Application() {
     private val _screenWakeCounter = MutableStateFlow(0L)
     val screenWakeCounter: StateFlow<Long> = _screenWakeCounter.asStateFlow()
 
+    @Volatile
+    private var suppressHomeRestoreUntilMs: Long = 0L
+
+    fun suppressNextHomeRestore(durationMs: Long = 1_500L) {
+        suppressHomeRestoreUntilMs = android.os.SystemClock.elapsedRealtime() + durationMs
+    }
+
+    fun consumeSuppressedHomeRestore(): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val suppressed = now <= suppressHomeRestoreUntilMs
+        suppressHomeRestoreUntilMs = 0L
+        return suppressed
+    }
+
     fun notifyHomePressed() {
         _homeIntentCounter.value = _homeIntentCounter.value + 1L
     }

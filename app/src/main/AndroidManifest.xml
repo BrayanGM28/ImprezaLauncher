@@ -13,8 +13,9 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- Socket local ADB (127.0.0.1) -->
+    <!-- Socket local ADB (127.0.0.1) y orden de ventanas -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
 
     <!-- Servicio en primer plano, arranque y persistencia en memoria -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -35,6 +36,9 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.media.browse.MediaBrowserService" />
         </intent>
     </queries>
 

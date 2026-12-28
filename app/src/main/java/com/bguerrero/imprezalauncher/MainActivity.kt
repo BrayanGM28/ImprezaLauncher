@@ -49,7 +49,9 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.hasCategory(Intent.CATEGORY_HOME)) {
-            imprezaApp.notifyHomePressed()
+            if (!imprezaApp.consumeSuppressedHomeRestore()) {
+                imprezaApp.notifyHomePressed()
+            }
         }
     }
 

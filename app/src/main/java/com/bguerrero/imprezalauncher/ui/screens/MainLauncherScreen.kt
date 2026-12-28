@@ -1,8 +1,11 @@
 package com.bguerrero.imprezalauncher.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.app.ActivityManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Rect
@@ -74,6 +77,7 @@ import com.bguerrero.imprezalauncher.core.RollingLogger
 import com.bguerrero.imprezalauncher.data.BackupManager
 import com.bguerrero.imprezalauncher.data.LauncherPreferencesRepository
 import com.bguerrero.imprezalauncher.data.LauncherSettings
+import com.bguerrero.imprezalauncher.data.MapApp
 import com.bguerrero.imprezalauncher.data.ZlinkBlockStrategy
 import com.bguerrero.imprezalauncher.maintenance.MaintenanceRepository
 import com.bguerrero.imprezalauncher.media.MediaRepository
@@ -367,18 +371,16 @@ fun MainLauncherScreen(
                 if (windowController.hasMeasuredSlot(WindowSlot.BASE_MAP)) return@repeat
                 delay(75L)
             }
-            val restoreBaseMaps: suspend () -> Unit = {
-                if (settings.autoOpenMapsInBase && !isSettingsOpen && !isAppDrawerOpen) {
-                    currentMode = ScreenMode.BASE
-                    windowController.focusSlot(
-                        mode = ScreenMode.BASE,
-                        slot = WindowSlot.BASE_MAP,
-                        settings = settings,
-                        mapPackage = settings.defaultMapApp.packageName,
-                        mediaPackage = mediaRepository.packageForSource(mediaState.source),
-                        launchMediaApp = { bounds -> mediaRepository.launchSourceApp(mediaState.source, bounds) },
-                    )
-                }
+            if (settings.autoOpenMapsInBase && !isSettingsOpen && !isAppDrawerOpen) {
+                currentMode = ScreenMode.BASE
+                windowController.focusSlot(
+                    mode = ScreenMode.BASE,
+                    slot = WindowSlot.BASE_MAP,
+                    settings = settings,
+                    mapPackage = settings.defaultMapApp.packageName,
+                    mediaPackage = mediaRepository.packageForSource(mediaState.source),
+                    launchMediaApp = { bounds -> mediaRepository.launchSourceApp(mediaState.source, bounds) },
+                )
             }
             if (settings.autoPlayMusicOnStart) {
                 val mediaFallbackBounds = windowController.boundsForSlot(
@@ -388,15 +390,24 @@ fun MainLauncherScreen(
                     mapPackage = settings.defaultMapApp.packageName,
                     mediaPackage = mediaRepository.packageForSource(mediaState.source),
                 )
-                // Arrancar YouTube Music primero para no interrumpir la carga inicial de Maps
+                // Por defecto solo segundo plano sin abrir la app YT Music encima del launcher
                 mediaRepository.autoPlayOnStartup(
-                    allowForegroundLaunch = true,
+                    allowForegroundLaunch = settings.autoPlayAllowForegroundFallback,
                     fallbackBounds = mediaFallbackBounds,
-                    onAfterForegroundLaunch = { restoreBaseMaps() },
+                    onAfterForegroundLaunch = {
+                        if (settings.autoOpenMapsInBase && !isSettingsOpen && !isAppDrawerOpen) {
+                            currentMode = ScreenMode.BASE
+                            windowController.focusSlot(
+                                mode = ScreenMode.BASE,
+                                slot = WindowSlot.BASE_MAP,
+                                settings = settings,
+                                mapPackage = settings.defaultMapApp.packageName,
+                                mediaPackage = mediaRepository.packageForSource(mediaState.source),
+                                launchMediaApp = { bounds -> mediaRepository.launchSourceApp(mediaState.source, bounds) },
+                            )
+                        }
+                    },
                 )
-                restoreBaseMaps()
-            } else {
-                restoreBaseMaps()
             }
         }
     }
@@ -452,7 +463,7 @@ fun MainLauncherScreen(
         }
         if (settings.autoPlayMusicOnStart && !mediaState.isPlaying) {
             mediaRepository.autoPlayOnStartup(
-                allowForegroundLaunch = true,
+                allowForegroundLaunch = settings.autoPlayAllowForegroundFallback,
                 onAfterForegroundLaunch = {
                     if (settings.autoOpenMapsInBase && !isSettingsOpen && !isAppDrawerOpen) {
                         currentMode = ScreenMode.BASE
@@ -486,6 +497,17 @@ fun MainLauncherScreen(
     LaunchedEffect(isSettingsOpen) {
         if (isSettingsOpen) {
             recentLogLines = logger.readRecentLines(80)
+            bringLauncherAboveFloatingWindows(context, imprezaApp)
+        }
+    }
+    LaunchedEffect(isAppDrawerOpen) {
+        if (isAppDrawerOpen) {
+            bringLauncherAboveFloatingWindows(context, imprezaApp)
+        }
+    }
+    LaunchedEffect(shortcutPickerSlot, showConnectionsPanel, showModeMenu) {
+        if (shortcutPickerSlot != null || showConnectionsPanel || showModeMenu) {
+            bringLauncherAboveFloatingWindows(context, imprezaApp)
         }
     }
 
@@ -737,9 +759,9 @@ fun MainLauncherScreen(
                             },
                             onTestAutoPlayMusic = {
                                 scope.launch {
-                                    statusToast = "Probando reproducción automática…"
+                                    statusToast = "Probando reproducción automática en segundo plano…"
                                     val ok = mediaRepository.autoPlayOnStartup(
-                                        allowForegroundLaunch = true,
+                                        allowForegroundLaunch = settings.autoPlayAllowForegroundFallback,
                                         onAfterForegroundLaunch = {
                                             if (!isSettingsOpen) triggerApplyMode(ScreenMode.BASE)
                                         },
@@ -747,7 +769,7 @@ fun MainLauncherScreen(
                                     statusToast = if (ok) {
                                         "YouTube Music reproduciendo"
                                     } else {
-                                        "Se envió señal Play a YouTube Music"
+                                        "Se envió señal de reproducción en segundo plano"
                                     }
                                 }
                             },
@@ -803,7 +825,6 @@ fun MainLauncherScreen(
                                         subtitle = "Toca para abrir o ubicar en ventana",
                                         icon = LauncherIcons.MapPin,
                                         onClick = { focusSingleSlot(ScreenMode.BASE, WindowSlot.BASE_MAP) },
-                                        onMaximizeClick = { maximizePackageFullscreen(settings.defaultMapApp.packageName) },
                                         modifier = Modifier
                                             .weight(1000f)
                                             .fillMaxHeight()
@@ -847,9 +868,6 @@ fun MainLauncherScreen(
                                                 if (idx >= 0) shortcutPickerSlot = idx
                                             },
                                             onOpenLauncherSettings = { isSettingsOpen = true },
-                                            onMaximizeMapsClick = {
-                                                maximizePackageFullscreen(settings.defaultMapApp.packageName)
-                                            },
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .weight(612f),
@@ -913,9 +931,6 @@ fun MainLauncherScreen(
                                         subtitle = "Toca para ubicar Maps",
                                         icon = LauncherIcons.MapPin,
                                         onClick = { focusSingleSlot(ScreenMode.MULTIMEDIA, WindowSlot.MULTI_MAP) },
-                                        onMaximizeClick = {
-                                            maximizePackageFullscreen(settings.defaultMapApp.packageName)
-                                        },
                                         modifier = Modifier
                                             .weight(612f)
                                             .fillMaxHeight()
@@ -934,7 +949,13 @@ fun MainLauncherScreen(
                             fullscreenPackages = settings.fullscreenPackages,
                             onLaunchApp = { app ->
                                 isAppDrawerOpen = false
-                                if (!appCatalogRepository.launchApp(app.packageName, settings)) {
+                                val openFullscreen = app.packageName == settings.defaultMapApp.packageName ||
+                                    app.packageName == MapApp.MAPS.packageName ||
+                                    app.packageName == MapApp.WAZE.packageName ||
+                                    app.packageName in settings.fullscreenPackages
+                                if (openFullscreen) {
+                                    maximizePackageFullscreen(app.packageName)
+                                } else if (!appCatalogRepository.launchApp(app.packageName, settings)) {
                                     statusToast = "No se pudo abrir ${app.label}"
                                 }
                             },
@@ -1259,28 +1280,6 @@ fun MainLauncherScreen(
                                             .border(0.75.dp, colors.glassBorder, subShape)
                                             .clickable {
                                                 showModeMenu = false
-                                                maximizePackageFullscreen(settings.defaultMapApp.packageName)
-                                            }
-                                            .padding(horizontal = 16.dp),
-                                        contentAlignment = Alignment.CenterStart,
-                                    ) {
-                                        BasicText(
-                                            text = "${settings.defaultMapApp.label} · Pantalla completa",
-                                            style = ImprezaTypography.gaugeLabel.copy(
-                                                fontSize = 14.sp,
-                                                color = colors.accent,
-                                            ),
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(48.dp)
-                                            .clip(subShape)
-                                            .background(Color.White.copy(alpha = 0.05f), subShape)
-                                            .border(0.75.dp, colors.glassBorder, subShape)
-                                            .clickable {
-                                                showModeMenu = false
                                                 maximizePackageFullscreen(mediaRepository.packageForSource(mediaState.source))
                                             }
                                             .padding(horizontal = 16.dp),
@@ -1523,6 +1522,30 @@ private fun QuickActionsMenuOverlay(
                 }
             }
         }
+    }
+}
+
+private fun bringLauncherAboveFloatingWindows(
+    context: Context,
+    imprezaApp: ImprezaApp?,
+) {
+    imprezaApp?.suppressNextHomeRestore(1_500L)
+    val activity = context as? Activity
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    if (activity != null && am != null) {
+        runCatching { am.moveTaskToFront(activity.taskId, 0) }
+    }
+    runCatching {
+        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            setPackage(context.packageName)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
+        }
+        context.startActivity(homeIntent)
     }
 }
 

@@ -1773,7 +1773,7 @@ private fun WindowsSection(
     )
     SettingInfoCard(
         title = "Laboratorio de ventanas",
-        body = "Al cambiar de modo se intenta aplicar el rectángulo de sus ventanas. Usa Diagnóstico para probar el cliente ADB local y registrar el resultado en el TS10.",
+        body = "Al cambiar de modo el launcher solicita el tamaño exacto de cada recuadro. En Android 10, para redimensionar y relanzar automáticamente apps que ya estaban abiertas (como Maps al pasar de Base a Multimedia), habilita ADB local (puerto 9876/5555) en Diagnóstico. Abrir Maps desde Apps siempre lo lanza en pantalla completa.",
     )
     SettingCardContainer(title = "Política por app (Ventana principal / Pantalla completa)") {
         if (installedApps.isEmpty()) {
@@ -1839,6 +1839,13 @@ private fun MusicSection(
         label = "Reproducir YouTube Music automáticamente al encender",
         checked = settings.autoPlayMusicOnStart,
         onToggle = { onUpdate { it.copy(autoPlayMusicOnStart = !it.autoPlayMusicOnStart) } },
+    )
+    SettingToggleRow(
+        label = "Si el segundo plano no responde, abrir YT Music brevemente",
+        checked = settings.autoPlayAllowForegroundFallback,
+        onToggle = {
+            onUpdate { it.copy(autoPlayAllowForegroundFallback = !it.autoPlayAllowForegroundFallback) }
+        },
     )
     SettingActionButton(
         label = "Probar reproducción automática ahora",

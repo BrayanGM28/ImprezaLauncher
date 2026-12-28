@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.media.AudioManager
 import android.media.MediaMetadata
+import android.media.browse.MediaBrowser
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
@@ -28,6 +29,7 @@ import com.bguerrero.imprezalauncher.core.MediaUiState
 import com.bguerrero.imprezalauncher.core.RollingLogger
 import com.bguerrero.imprezalauncher.windows.FreeformActivityOptions
 import java.util.Locale
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,6 +39,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Repositorio central de control multimedia (§7.4 y §12).
@@ -644,7 +649,9 @@ class MediaRepository(
         forceFullscreen: Boolean = false,
     ): Boolean {
         val reuseBreakingFlags = if (forceFullscreen || bounds != null) {
-            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TASK or
+                Intent.FLAG_ACTIVITY_MULTIPLE_TASK
         } else {
             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
         }
@@ -666,11 +673,12 @@ class MediaRepository(
 
     /**
      * Inicia automáticamente la reproducción de YouTube Music (última cola o descargas)
-     * al arrancar la pantalla o despertar el radio, intentando primero en segundo plano
-     * y abriendo brevemente en ventana solo si el servicio aún no ha despertado.
+     * en segundo plano sin abrir la UI encima del launcher (`MediaBrowserService`,
+     * `MediaSessionManager`, broadcast widget y botón `KEYCODE_MEDIA_PLAY`).
+     * Solo abre la app en pantalla si [allowForegroundLaunch] está activo explícitamente.
      */
     suspend fun autoPlayOnStartup(
-        allowForegroundLaunch: Boolean = true,
+        allowForegroundLaunch: Boolean = false,
         fallbackBounds: Rect? = null,
         onAfterForegroundLaunch: suspend () -> Unit = {},
     ): Boolean {
@@ -680,27 +688,33 @@ class MediaRepository(
             return true
         }
 
-        logger?.log("MEDIA", "autoPlayOnStartup: enviando señal Play en segundo plano a YouTube Music")
+        logger?.log("MEDIA", "autoPlayOnStartup: conectando servicio en segundo plano (headless) a YouTube Music")
+        val browserTriggered = tryConnectMediaBrowserAndPlay(pkg)
         dispatchPlaySignalToPackage(pkg)
 
-        repeat(3) {
-            delay(450L)
+        repeat(4) { attempt ->
+            delay(500L)
             refreshSessions()
             if (isPackageActivelyPlaying(pkg)) {
-                logger?.log("MEDIA", "autoPlayOnStartup: reproducción iniciada en segundo plano")
+                logger?.log("MEDIA", "autoPlayOnStartup: reproducción iniciada sin abrir UI (intento #${attempt + 1}, browser=$browserTriggered)")
                 return true
+            }
+            if (attempt == 1) {
+                dispatchPlaySignalToPackage(pkg)
             }
         }
 
-        if (!allowForegroundLaunch) return false
+        if (!allowForegroundLaunch) {
+            logger?.log("MEDIA", "autoPlayOnStartup: modo segundo plano completado sin abrir UI")
+            return false
+        }
 
-        logger?.log("MEDIA", "autoPlayOnStartup: abriendo YouTube Music brevemente para despertar el servicio")
+        logger?.log("MEDIA", "autoPlayOnStartup: respaldo con ventana multimedia temporal")
         val launched = launchSourceApp(MediaSourceId.YOUTUBE_MUSIC, bounds = fallbackBounds, forceFullscreen = false)
         if (!launched) return false
 
-        // Esperar a que pase la pantalla de carga inicial (~2.8 s en TS10) antes de enviar Play
         delay(2_800L)
-        for (attempt in 0 until 6) {
+        for (attempt in 0 until 5) {
             dispatchPlaySignalToPackage(pkg)
             delay(750L)
             refreshSessions()
@@ -709,22 +723,66 @@ class MediaRepository(
                 onAfterForegroundLaunch()
                 return true
             }
-            // Si tras ~5 s sigue sin cola activa, pedir reproducción directa de Mi Supermix
             if (attempt == 2) {
                 tryPlayFromSearchFallback(pkg)
                 delay(700L)
                 refreshSessions()
                 if (isPackageActivelyPlaying(pkg)) {
-                    logger?.log("MEDIA", "autoPlayOnStartup: reproducción iniciada por fallback de búsqueda; restaurando Base")
                     onAfterForegroundLaunch()
                     return true
                 }
             }
         }
 
-        logger?.log("MEDIA", "autoPlayOnStartup: fin de espera; restaurando Base")
         onAfterForegroundLaunch()
         return false
+    }
+
+    private suspend fun tryConnectMediaBrowserAndPlay(packageName: String): Boolean {
+        val serviceComponent = discoverMediaBrowserComponent(packageName) ?: return false
+        return withContext(Dispatchers.Main.immediate) {
+            withTimeoutOrNull(2_400L) {
+                suspendCancellableCoroutine<Boolean> { cont ->
+                    var browserRef: MediaBrowser? = null
+                    fun finish(ok: Boolean) {
+                        runCatching { browserRef?.disconnect() }
+                        if (cont.isActive) cont.resume(ok)
+                    }
+                    val callback = object : MediaBrowser.ConnectionCallback() {
+                        override fun onConnected() {
+                            val token = browserRef?.sessionToken
+                            if (token == null) {
+                                finish(false)
+                                return
+                            }
+                            runCatching {
+                                val ctrl = MediaController(context, token)
+                                ctrl.transportControls.prepare()
+                                ctrl.transportControls.play()
+                            }
+                            finish(true)
+                        }
+
+                        override fun onConnectionFailed() = finish(false)
+                        override fun onConnectionSuspended() = finish(false)
+                    }
+                    runCatching {
+                        browserRef = MediaBrowser(context, serviceComponent, callback, null)
+                        browserRef?.connect()
+                    }.onFailure { finish(false) }
+                }
+            } ?: false
+        }
+    }
+
+    private fun discoverMediaBrowserComponent(packageName: String): ComponentName? {
+        val intent = Intent("android.media.browse.MediaBrowserService").setPackage(packageName)
+        val services = runCatching { context.packageManager.queryIntentServices(intent, 0) }.getOrNull()
+        val first = services?.firstOrNull()?.serviceInfo ?: return ComponentName(
+            packageName,
+            "com.google.android.apps.youtube.music.mediabrowser.MusicBrowserService",
+        )
+        return ComponentName(first.packageName, first.name)
     }
 
     private fun tryPlayFromSearchFallback(packageName: String) {

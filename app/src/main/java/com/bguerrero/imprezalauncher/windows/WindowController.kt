@@ -367,17 +367,16 @@ class DefaultWindowController(
         if (!started) {
             return reportFailure("No se pudo abrir $packageName a pantalla completa.")
         }
-        if (settings.windowStrategy == WindowStrategy.LOCAL_ADB) {
-            runCatching {
-                adbClient.movePackageToFullscreen(
-                    port = settings.adbLocalPort,
-                    packageName = packageName,
-                    componentResolver = { pkg ->
-                        appContext.packageManager.getLaunchIntentForPackage(pkg)?.component?.flattenToShortString()
-                    },
-                    log = ::logWin,
-                )
-            }
+        // Si ADB local responde, asegurar salida real de freeform incluso si la estrategia estaba en LaunchBounds
+        runCatching {
+            adbClient.movePackageToFullscreen(
+                port = settings.adbLocalPort,
+                packageName = packageName,
+                componentResolver = { pkg ->
+                    appContext.packageManager.getLaunchIntentForPackage(pkg)?.component?.flattenToShortString()
+                },
+                log = ::logWin,
+            )
         }
         return WindowOperationResult(true, "Abriendo en pantalla completa")
     }
@@ -511,11 +510,18 @@ class DefaultWindowController(
 
     private fun launchPackage(packageName: String, bounds: Rect?): Boolean {
         val intent = appContext.packageManager.getLaunchIntentForPackage(packageName) ?: return false
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (bounds == null) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+            intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TASK or
+                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK,
+            )
             appContext.startActivity(intent, FreeformActivityOptions.buildFullscreenBundle())
         } else {
+            intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TASK,
+            )
             appContext.startActivity(intent, FreeformActivityOptions.buildBundle(bounds))
         }
         return true
@@ -525,6 +531,7 @@ class DefaultWindowController(
         val intent = appContext.packageManager.getLaunchIntentForPackage(packageName) ?: return false
         intent.addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TASK or
                 Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
                 Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
         )

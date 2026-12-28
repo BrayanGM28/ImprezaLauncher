@@ -110,6 +110,18 @@ class LocalAdbClient(context: Context) {
                     val mv = runShell(device, "am stack move-task ${task.taskId} $fullscreenStack true")
                     log("fullscreen move-task #${task.taskId} -> stack $fullscreenStack: ${mv.trim()}")
                 }
+                Thread.sleep(200L)
+            }
+            val (_, afterTasks) = queryStacksAndTasks(device) { _ -> }
+            val stillSmall = afterTasks.firstOrNull { it.packageName == packageName }
+            if (stillSmall != null && stillSmall.windowingMode != "fullscreen") {
+                val restartFullscreen = if (comp != null) {
+                    "am start -S -n $comp -f 0x10200000 --windowingMode 1"
+                } else {
+                    "am start -S -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $packageName -f 0x10200000 --windowingMode 1"
+                }
+                val restartOut = runCatching { runShell(device, restartFullscreen).trim() }.getOrDefault("")
+                log("fullscreen restart -S $packageName: $restartOut")
             }
         }
         "Pantalla completa aplicada para $packageName"
@@ -414,9 +426,8 @@ class LocalAdbClient(context: Context) {
         val liveStacks = queryStacksAndTasks(device) { _ -> }.first
         log("stacks after move-task attempt: ${liveStacks.joinToString { "#${it.stackId}(${it.windowingMode}):tasks=${it.taskIds}" }}")
 
-        // Plan C: para apps no críticas de navegación (p.ej. YouTube Music fija en stack fullscreen),
-        // reiniciar limpiamente en modo freeform (-S) si Android 10 rechazó el move-task
-        if (allowCleanRestart && packageName.isNotBlank() && packageName != MAPS_PACKAGE) {
+        // Plan C: reiniciar limpiamente en modo freeform (-S) si Android 10 rechazó redimensionar la tarea activa
+        if (allowCleanRestart && packageName.isNotBlank()) {
             val comp = componentResolver(packageName)
             log("Plan C clean freeform restart for $packageName (reason=${afterMoveErr?.message?.take(100)})")
             val restartCmd = buildStartCommand(packageName, comp, stopFirst = true)
