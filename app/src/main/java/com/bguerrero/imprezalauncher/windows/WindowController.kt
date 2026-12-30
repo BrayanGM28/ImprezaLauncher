@@ -40,6 +40,7 @@ data class WindowLabState(
 data class WindowOperationResult(
     val success: Boolean,
     val message: String,
+    val discoveredPort: Int? = null,
 )
 
 interface WindowController {
@@ -55,6 +56,7 @@ interface WindowController {
         mediaPackage: String,
     ): Rect?
     suspend fun testAdbConnection(port: Int): WindowOperationResult
+    suspend fun discoverAdbPort(port: Int): WindowOperationResult
     suspend fun refreshTasks(port: Int): WindowOperationResult
     fun selectTask(taskId: Int)
     suspend fun resizeSelectedTask(
@@ -149,10 +151,36 @@ class DefaultWindowController(
                 adbConnected = true,
                 message = message,
             )
-            WindowOperationResult(true, message)
+            WindowOperationResult(true, message, discoveredPort = actualPort)
         } catch (error: IOException) {
             val message = "ADB no disponible: ${error.message ?: "sin respuesta"}"
             logWin(message)
+            _labState.value = _labState.value.copy(
+                isBusy = false,
+                adbConnected = false,
+                message = message,
+            )
+            WindowOperationResult(false, message)
+        }
+    }
+
+    override suspend fun discoverAdbPort(port: Int): WindowOperationResult {
+        _labState.value = _labState.value.copy(
+            isBusy = true,
+            message = "Escaneando puertos ADB locales y mDNS (5550-5570, 9870-9890, 30000-49999)…",
+        )
+        return try {
+            val discovery = adbClient.discoverOpenAdbPort(port, ::logWin)
+            logWin("discoverAdbPort: ${discovery.message}")
+            _labState.value = _labState.value.copy(
+                isBusy = false,
+                adbConnected = discovery.port != null,
+                message = discovery.message,
+            )
+            WindowOperationResult(discovery.port != null, discovery.message, discoveredPort = discovery.port)
+        } catch (error: Exception) {
+            val message = "Error buscando puerto ADB: ${error.message ?: "desconocido"}"
+            logWin("discoverAdbPort ERR: $message")
             _labState.value = _labState.value.copy(
                 isBusy = false,
                 adbConnected = false,

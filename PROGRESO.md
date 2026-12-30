@@ -1,13 +1,13 @@
 # PROGRESO — ImprezaLauncher
-Última actualización: 2026-12-27 · v0.5.2 (`versionCode 10`, `build-15`)
+Última actualización: 2026-12-29 · v0.5.3 (`versionCode 11`, `build-16`)
 
 ## Estado general
 Hitos base (M0–M9) completados y en validación continua sobre el radio real TS10 K706 (`2000×1200 px`, Android 10 API 29):
-- **v0.5.1 (`build-14`):** secuencia de arranque, retry autoplay y `MULTIPLE_TASK`.
-- **v0.5.2 (`build-15`):**
-  - Auto-play **100 % en segundo plano (headless)** mediante `MediaBrowser` (`MediaBrowserService`), `MediaSessionManager`, broadcast de widget y `KEYCODE_MEDIA_PLAY` sin abrir la ventana de YouTube Music encima del launcher al encender el carro.
-  - Eliminado el botón de maximizar Maps del panel OBD y tarjetas de ventana; lanzar **Maps desde el cajón de Apps** lo abre a pantalla completa (`openPackageFullscreen`), mientras Base y Multimedia lo mantienen en sus recuadros (relanzando limpiamente con `-S` en ADB y `FLAG_ACTIVITY_CLEAR_TASK` en LaunchBounds).
-  - Elevación automática del launcher (`REORDER_TASKS` + `CATEGORY_HOME` con supresión de auto-restaurado) al abrir **Apps**, **Ajustes del launcher**, **Accesos** o **Conexiones** para que Google Maps flotante no quede encima de los menús.
+- **v0.5.2 (`build-15`):** auto-play YT Music en segundo plano (headless), Maps pantalla completa solo desde Apps, elevación del launcher al abrir menús.
+- **v0.5.3 (`build-16`):**
+  - Limpieza de ventanas flotantes (YT Music de Multimedia) detrás del launcher al volver a **Base** (`Multimedia → Base`) para evitar que YouTube Music sobresalga detrás de Maps.
+  - Detección automática de puerto ADB local (`service.adb.tcp.port`, `persist.adb.tcp.port`, `/proc/net/tcp`, mDNS `_adb._tcp.` y escaneo rápido de puertos típicos y rango dinámico `30000..49999`), lectura en vivo de `adb_enabled` y botón directo a Opciones de desarrollador en **Diagnóstico**.
+  - Nueva variable OBD2 seleccionable **`Altitud est.`** (`altitude_baro`, en `m` o `ft`) calculada con la ecuación barométrica estándar ISA a partir del sensor barométrico del vehículo (`PID 0x33`), conservando también `Baro.`.
 
 ## Hitos
 - [x] M0 Proyecto Gradle, tema/tokens, fuentes (respaldo sans-serif), manifest HOME, `PROGRESO.md`, paquete confirmado `com.bguerrero.imprezalauncher` (estado: hecho en código — pendiente compilar en CI)

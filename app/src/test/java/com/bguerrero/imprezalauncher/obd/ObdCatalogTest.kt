@@ -29,4 +29,13 @@ class ObdCatalogTest {
         assertTrue(pair!!.second in 140.0..150.0)
         assertTrue(pair.first in 160.0..176.0)
     }
+
+    @Test
+    fun estimatesAltitudeFromBarometricPressure() {
+        val seaLevel = ObdCatalog.estimateAltitudeMeters(101.325)
+        assertTrue(seaLevel in -5.0..5.0)
+        // A 83 kPa (Cali / Saladito ~1650 m s. n. m.)
+        val caliHills = ObdCatalog.estimateAltitudeMeters(83.0)
+        assertTrue(caliHills in 1600.0..1700.0)
+    }
 }

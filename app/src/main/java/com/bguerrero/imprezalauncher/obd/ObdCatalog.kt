@@ -6,12 +6,14 @@ import com.bguerrero.imprezalauncher.data.LauncherSettings
 import com.bguerrero.imprezalauncher.data.PressureUnit
 import com.bguerrero.imprezalauncher.data.TempUnit
 import java.util.Locale
+import kotlin.math.pow
 
 /** Tipo de magnitud para conversión de unidades al mostrar. */
 enum class ObdUnitKind {
     TEMPERATURE,
     SPEED,
     PRESSURE,
+    ALTITUDE,
     OTHER,
 }
 
@@ -157,6 +159,11 @@ object ObdCatalog {
             zone = CarZone.GRILLE, unitKind = ObdUnitKind.PRESSURE, epsilon = 0.5,
         ) { it[0].toDouble() },
         ObdVariable(
+            id = "altitude_baro", shortName = "Altitud est.", fullName = "Altitud barométrica (OBD)",
+            baseUnit = "m", min = 0.0, max = 4000.0, decimals = 0, pid = null, fast = false,
+            zone = CarZone.GRILLE, unitKind = ObdUnitKind.ALTITUDE, epsilon = 10.0,
+        ),
+        ObdVariable(
             id = "abs_load", shortName = "Carga abs.", fullName = "Carga absoluta del motor",
             baseUnit = "%", min = 0.0, max = 120.0, decimals = 0, pid = 0x43, bytes = 2, fast = true,
             zone = CarZone.HOOD, epsilon = 0.8,
@@ -260,6 +267,18 @@ object ObdCatalog {
         maxTorqueRpm = maxTorqueRpm,
     )?.second
 
+    /**
+     * Estima la altitud (m s. n. m.) desde la presión barométrica atmosférica (PID 0x33 en kPa)
+     * con la fórmula barométrica estándar ISA (P0 = 101.325 kPa).
+     * Resolución aproximada de ~100 m por paso debido a que OBD2 PID 0x33 reporta enteros de 1 kPa.
+     */
+    fun estimateAltitudeMeters(baroKpa: Double): Double {
+        if (baroKpa <= 10.0) return 0.0
+        val ratio = (baroKpa / 101.325).coerceIn(0.1, 1.2)
+        val meters = 44330.0 * (1.0 - ratio.pow(0.190295))
+        return meters.coerceIn(-200.0, 6000.0)
+    }
+
     /** Convierte el valor base a la unidad de visualización configurada. */
     private fun displayValue(variable: ObdVariable, rawValue: Double, settings: LauncherSettings): Pair<Double, String> =
         when (variable.unitKind) {
@@ -277,6 +296,11 @@ object ObdCatalog {
                 PressureUnit.PSI -> (rawValue * 0.145038) to "psi"
                 PressureUnit.BAR -> (rawValue / 100.0) to "bar"
                 PressureUnit.KPA -> rawValue to "kPa"
+            }
+            ObdUnitKind.ALTITUDE -> if (settings.distanceUnit == DistanceUnit.MI) {
+                (rawValue * 3.28084) to "ft"
+            } else {
+                rawValue to "m"
             }
             ObdUnitKind.OTHER -> rawValue to variable.baseUnit
         }

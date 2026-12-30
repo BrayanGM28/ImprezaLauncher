@@ -1,16 +1,42 @@
 package com.bguerrero.imprezalauncher.adb
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.provider.Settings
 import com.bguerrero.imprezalauncher.windows.FreeformAnchorActivity
 import dadb.AdbKeyPair
 import dadb.Dadb
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.security.GeneralSecurityException
 import java.util.concurrent.atomic.AtomicBoolean
+
+data class AdbEnvironmentReport(
+    val adbEnabled: Boolean,
+    val adbWifiEnabled: Boolean,
+    val sysPropsPorts: List<Int>,
+    val procListeningPorts: List<Int>,
+    val writeSecureGranted: Boolean,
+    val rawPropsSummary: String,
+)
+
+data class AdbDiscoveryResult(
+    val port: Int?,
+    val env: AdbEnvironmentReport,
+    val mDnsPorts: List<Int>,
+    val message: String,
+)
 
 data class AdbTaskInfo(
     val taskId: Int,
@@ -39,9 +65,252 @@ data class AdbWindowBatchResult(
 
 class LocalAdbClient(context: Context) {
 
+    private val appContext = context.applicationContext
     private val keyDirectory = File(context.noBackupFilesDir, "local-adb")
     private val privateKeyFile = File(keyDirectory, "adbkey")
     private val publicKeyFile = File(keyDirectory, "adbkey.pub")
+
+    @Volatile
+    private var lastWorkingPort: Int? = null
+
+    fun inspectEnvironment(): AdbEnvironmentReport {
+        val resolver = appContext.contentResolver
+        val adbEnabled = runCatching {
+            Settings.Global.getInt(resolver, Settings.Global.ADB_ENABLED, 0) == 1
+        }.getOrDefault(false)
+        val adbWifiEnabled = runCatching {
+            Settings.Global.getInt(resolver, "adb_wifi_enabled", 0) == 1
+        }.getOrDefault(false)
+        val writeSecureGranted = appContext.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
+            PackageManager.PERMISSION_GRANTED
+
+        val propKeys = listOf(
+            "service.adb.tcp.port",
+            "persist.adb.tcp.port",
+            "ro.adb.tcp.port",
+            "sys.adb.tcp.port",
+            "persist.sys.usb.config",
+        )
+        val propPairs = propKeys.mapNotNull { key ->
+            val v = readSystemProperty(key)?.takeIf { it.isNotBlank() }
+            if (v != null) key to v else null
+        }
+        val sysPorts = propPairs.mapNotNull { (_, value) ->
+            value.toIntOrNull()?.takeIf { it in 1..65535 }
+        }.distinct()
+        val procPorts = readListeningPortsFromProc()
+        return AdbEnvironmentReport(
+            adbEnabled = adbEnabled,
+            adbWifiEnabled = adbWifiEnabled,
+            sysPropsPorts = sysPorts,
+            procListeningPorts = procPorts,
+            writeSecureGranted = writeSecureGranted,
+            rawPropsSummary = propPairs.joinToString(", ") { "${it.first}=${it.second}" }.ifBlank { "sin acceso" },
+        )
+    }
+
+    suspend fun discoverOpenAdbPort(
+        preferredPort: Int,
+        log: (String) -> Unit = {},
+    ): AdbDiscoveryResult = withContext(Dispatchers.IO) {
+        val env = inspectEnvironment()
+        log(
+            "ADB env: adb_enabled=${env.adbEnabled}, adb_wifi=${env.adbWifiEnabled}, " +
+                "writeSecure=${env.writeSecureGranted}, props=[${env.rawPropsSummary}], " +
+                "procPorts=${env.procListeningPorts}",
+        )
+
+        if (!env.adbEnabled && env.writeSecureGranted) {
+            runCatching {
+                Settings.Global.putInt(appContext.contentResolver, Settings.Global.ADB_ENABLED, 1)
+                log("Intentado activar ADB_ENABLED=1 vía WRITE_SECURE_SETTINGS")
+            }
+        }
+
+        val mDnsPorts = discoverMdnsAdbPorts(log)
+        val keyPair = loadOrCreateKeyPair()
+
+        // Fase 1: propiedades del sistema, /proc/net/tcp, mDNS y rangos típicos de radio/Android
+        val fastPool = (
+            listOfNotNull(lastWorkingPort, preferredPort) +
+                env.sysPropsPorts +
+                env.procListeningPorts +
+                mDnsPorts +
+                COMMON_ADB_PORTS +
+                (5550..5570) +
+                (9870..9890)
+            ).filter { it in 1..65535 }.distinct()
+
+        val foundFast = findFirstAuthorizablePort(fastPool, keyPair, timeoutMs = 130, log = log)
+        if (foundFast != null) {
+            applyPostDiscoveryPersistence(foundFast, keyPair, log)
+            val msg = "ADB encontrado y autorizado en 127.0.0.1:$foundFast"
+            return@withContext AdbDiscoveryResult(foundFast, inspectEnvironment(), mDnsPorts, msg)
+        }
+
+        // Fase 2: escaneo rápido del rango dinámico Android (30000..49999) cuando el puerto cambia en cada arranque
+        log("Escaneando puertos ADB dinámicos (30000..49999)…")
+        val dynamicOpen = scanOpenLocalPorts((30000..49999).toList(), timeoutMs = 60, batchSize = 128)
+        log("Puertos abiertos locales detectados en rango dinámico: $dynamicOpen")
+        val foundDynamic = findFirstAuthorizablePort(dynamicOpen, keyPair, timeoutMs = 250, log = log)
+        if (foundDynamic != null) {
+            applyPostDiscoveryPersistence(foundDynamic, keyPair, log)
+            val msg = "ADB dinámico encontrado y autorizado en 127.0.0.1:$foundDynamic"
+            return@withContext AdbDiscoveryResult(foundDynamic, inspectEnvironment(), mDnsPorts, msg)
+        }
+
+        val reason = if (!env.adbEnabled) {
+            "Depuración USB está desactivada en Android (adb_enabled=0). Actívala en Opciones de desarrollador."
+        } else {
+            "Depuración USB está activa, pero el demonio adbd no escucha por TCP tras este reinicio (${env.rawPropsSummary})."
+        }
+        AdbDiscoveryResult(null, env, mDnsPorts, reason)
+    }
+
+    private suspend fun findFirstAuthorizablePort(
+        candidates: List<Int>,
+        keyPair: AdbKeyPair,
+        timeoutMs: Int,
+        log: (String) -> Unit,
+    ): Int? {
+        if (candidates.isEmpty()) return null
+        val openPorts = scanOpenLocalPorts(candidates, timeoutMs = timeoutMs, batchSize = 32)
+        for (candidate in openPorts) {
+            try {
+                Dadb.create(
+                    "127.0.0.1",
+                    candidate,
+                    keyPair = keyPair,
+                    connectTimeout = 2_000,
+                    socketTimeout = 4_000,
+                ).use { live ->
+                    val out = runShell(live, "echo IMPREZA_ADB_OK").trim()
+                    if (out == "IMPREZA_ADB_OK") {
+                        lastWorkingPort = candidate
+                        return candidate
+                    }
+                }
+            } catch (error: IOException) {
+                log("Puerto abierto $candidate no respondió como ADB autorizado: ${error.message?.take(80)}")
+            }
+        }
+        return null
+    }
+
+    private suspend fun scanOpenLocalPorts(
+        ports: List<Int>,
+        timeoutMs: Int,
+        batchSize: Int,
+    ): List<Int> = withContext(Dispatchers.IO) {
+        val open = mutableListOf<Int>()
+        for (chunk in ports.chunked(batchSize)) {
+            val hits = chunk.map { p ->
+                async {
+                    if (isLocalPortReachable(p, timeoutMs)) p else null
+                }
+            }.awaitAll().filterNotNull()
+            open.addAll(hits)
+        }
+        open
+    }
+
+    private fun applyPostDiscoveryPersistence(port: Int, keyPair: AdbKeyPair, log: (String) -> Unit) {
+        runCatching {
+            Dadb.create("127.0.0.1", port, keyPair = keyPair, connectTimeout = 1_500, socketTimeout = 3_000).use { live ->
+                val grant = runCatching {
+                    runShell(live, "pm grant $LAUNCHER_PACKAGE ${Manifest.permission.WRITE_SECURE_SETTINGS}").trim()
+                }.getOrElse { it.message.orEmpty() }
+                val persistOut = runCatching {
+                    runShell(live, "setprop persist.adb.tcp.port $port").trim()
+                }.getOrElse { it.message.orEmpty() }
+                log("post-discovery port=$port grant=[$grant] persist=[$persistOut]")
+            }
+        }
+    }
+
+    private suspend fun discoverMdnsAdbPorts(log: (String) -> Unit): List<Int> {
+        val found = mutableSetOf<Int>()
+        val nsd = runCatching {
+            appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+        }.getOrNull() ?: return emptyList()
+
+        val types = listOf("_adb._tcp.", "_adb-tls-connect._tcp.")
+        val listeners = mutableListOf<NsdManager.DiscoveryListener>()
+        for (serviceType in types) {
+            val listener = object : NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(regType: String) {}
+                override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                    @Suppress("DEPRECATION")
+                    runCatching {
+                        nsd.resolveService(
+                            serviceInfo,
+                            object : NsdManager.ResolveListener {
+                                override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
+                                override fun onServiceResolved(resolved: NsdServiceInfo) {
+                                    if (resolved.port in 1..65535) {
+                                        found.add(resolved.port)
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+                override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
+                override fun onDiscoveryStopped(serviceType: String) {}
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+            }
+            if (runCatching { nsd.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener) }.isSuccess) {
+                listeners.add(listener)
+            }
+        }
+        if (listeners.isEmpty()) return emptyList()
+        delay(850L)
+        for (l in listeners) {
+            runCatching { nsd.stopServiceDiscovery(l) }
+        }
+        if (found.isNotEmpty()) log("mDNS ADB ports: $found")
+        return found.toList()
+    }
+
+    private fun readSystemProperty(key: String): String? {
+        return runCatching {
+            val sp = Class.forName("android.os.SystemProperties")
+            val get = sp.getMethod("get", String::class.java, String::class.java)
+            (get.invoke(null, key, "") as? String)?.trim()
+        }.getOrNull()
+    }
+
+    private fun readListeningPortsFromProc(): List<Int> {
+        val ports = linkedSetOf<Int>()
+        for (path in listOf("/proc/net/tcp", "/proc/net/tcp6")) {
+            runCatching {
+                File(path).useLines { lines ->
+                    for (line in lines.drop(1)) {
+                        val parts = line.trim().split(Regex("\\s+"))
+                        if (parts.size < 4) continue
+                        if (parts[3] != "0A") continue // TCP_LISTEN
+                        val local = parts[1]
+                        val hexPort = local.substringAfter(':', "")
+                        val port = hexPort.toIntOrNull(16) ?: continue
+                        if (port in 1024..65535) ports.add(port)
+                    }
+                }
+            }
+        }
+        return ports.toList()
+    }
+
+    private fun isLocalPortReachable(port: Int, timeoutMs: Int): Boolean {
+        return try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", port), timeoutMs)
+                true
+            }
+        } catch (_: IOException) {
+            false
+        }
+    }
 
     suspend fun testConnection(port: Int): Int = withDevice(port) { device, actualPort ->
         val result = runShell(device, "echo IMPREZA_ADB_OK")
@@ -301,27 +570,39 @@ class LocalAdbClient(context: Context) {
         withContext(Dispatchers.IO) {
             require(port in 1..65535) { "Puerto ADB fuera de rango" }
             val keyPair = loadOrCreateKeyPair()
-            val portsToTry = listOf(port, if (port == 9876) 5555 else 9876).distinct()
+            val env = inspectEnvironment()
+            val portsToTry = (
+                listOfNotNull(lastWorkingPort, port) +
+                    env.sysPropsPorts +
+                    env.procListeningPorts +
+                    COMMON_ADB_PORTS
+                ).filter { it in 1..65535 }.distinct()
+
             var connectedDevice: Dadb? = null
             var connectedPort = port
             var lastConnectError: IOException? = null
             for (candidatePort in portsToTry) {
+                if (!isLocalPortReachable(candidatePort, 110)) continue
                 try {
                     connectedDevice = Dadb.create(
                         "127.0.0.1",
                         candidatePort,
                         keyPair = keyPair,
-                        connectTimeout = 2_500,
+                        connectTimeout = 2_000,
                         socketTimeout = 5_000,
                     )
                     connectedPort = candidatePort
+                    lastWorkingPort = candidatePort
                     break
                 } catch (error: IOException) {
                     lastConnectError = error
                 }
             }
             val device = connectedDevice
-                ?: throw (lastConnectError ?: IOException("No se pudo conectar por ADB local en los puertos 9876/5555"))
+                ?: throw (
+                    lastConnectError
+                        ?: IOException("Sin puerto ADB local abierto (adb_enabled=${env.adbEnabled}, props=${env.rawPropsSummary})")
+                    )
             device.use { live ->
                 action(live, connectedPort)
             }
@@ -517,6 +798,10 @@ class LocalAdbClient(context: Context) {
         const val ANCHOR_COMPONENT = "$LAUNCHER_PACKAGE/.windows.FreeformAnchorActivity"
         private val NON_FREEFORM_MODES = setOf("fullscreen", "pinned", "split-screen-primary", "split-screen-secondary")
         private val freeformGlobalsEnsured = AtomicBoolean(false)
+        private val COMMON_ADB_PORTS = listOf(
+            9876, 5555, 5554, 5556, 5557, 5558,
+            4444, 6666, 7777, 8888, 9999, 5037, 3368, 6543,
+        )
 
         val stackIdRegex = Regex("""\bStack id=(\d+)""")
         val dumpsysStackHeaderRegex = Regex("""\bStack #(\d+):""")

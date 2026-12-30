@@ -147,6 +147,7 @@ fun SettingsScreen(
     onReopenOnboarding: () -> Unit,
     windowLabState: WindowLabState,
     onTestLocalAdb: () -> Unit,
+    onDiscoverAdbPort: () -> Unit,
     onRefreshWindowTasks: () -> Unit,
     onSelectWindowTask: (Int) -> Unit,
     onResizeSelectedWindowTask: (ScreenMode) -> Unit,
@@ -365,6 +366,7 @@ fun SettingsScreen(
                             onReopenOnboarding = onReopenOnboarding,
                             windowLabState = windowLabState,
                             onTestLocalAdb = onTestLocalAdb,
+                            onDiscoverAdbPort = onDiscoverAdbPort,
                             onRefreshWindowTasks = onRefreshWindowTasks,
                             onSelectWindowTask = onSelectWindowTask,
                             onResizeSelectedWindowTask = onResizeSelectedWindowTask,
@@ -1891,6 +1893,7 @@ private fun DiagnosticsSection(
     onReopenOnboarding: () -> Unit,
     windowLabState: WindowLabState,
     onTestLocalAdb: () -> Unit,
+    onDiscoverAdbPort: () -> Unit,
     onRefreshWindowTasks: () -> Unit,
     onSelectWindowTask: (Int) -> Unit,
     onResizeSelectedWindowTask: (ScreenMode) -> Unit,
@@ -1901,13 +1904,18 @@ private fun DiagnosticsSection(
 ) {
     val context = LocalContext.current
     val dm = context.resources.displayMetrics
+    val usbDebugOn = remember(windowLabState.message, windowLabState.adbConnected) {
+        runCatching {
+            Settings.Global.getInt(context.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
+        }.getOrDefault(false)
+    }
     SettingInfoCard(
         title = "Información del launcher",
         body = "ImprezaLauncher v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\n" +
             "Paquete: ${BuildConfig.APPLICATION_ID}\n" +
             "Android API: ${Build.VERSION.SDK_INT} (${Build.MODEL})\n" +
             "Pantalla: ${dm.widthPixels}×${dm.heightPixels} px · density=${dm.density}\n" +
-            "ADB local configurado: 127.0.0.1:${settings.adbLocalPort}",
+            "Depuración USB (Android): ${if (usbDebugOn) "Activa" else "Desactivada"} · Puerto ADB: 127.0.0.1:${settings.adbLocalPort}",
     )
     SettingInfoCard(
         title = "Laboratorio de ventanas · ADB local",
@@ -1917,6 +1925,14 @@ private fun DiagnosticsSection(
     SettingActionButton(
         label = if (windowLabState.isBusy) "ADB local: operación en curso…" else "Probar conexión ADB local",
         onClick = onTestLocalAdb,
+    )
+    SettingActionButton(
+        label = "Detectar puerto ADB automáticamente (escaneo)",
+        onClick = onDiscoverAdbPort,
+    )
+    SettingActionButton(
+        label = "Abrir Opciones de desarrollador (Depuración USB / Wi-Fi)",
+        onClick = { safeStartActivity(context, Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) },
     )
     SettingActionButton(
         label = "Consultar tareas Android",

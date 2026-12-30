@@ -314,6 +314,11 @@ fun MainLauncherScreen(
     }
     val triggerApplyMode: (ScreenMode) -> Unit = { targetMode ->
         scope.launch {
+            if (targetMode == ScreenMode.BASE) {
+                // Ocultar primero ventanas de Multimedia (p.ej. YT Music ancho) detrás del launcher antes de abrir Maps Base
+                bringLauncherAboveFloatingWindows(context, imprezaApp)
+                delay(180L)
+            }
             val result = windowController.applyMode(
                 mode = targetMode,
                 settings = settings,
@@ -729,7 +734,21 @@ fun MainLauncherScreen(
                             onTestLocalAdb = {
                                 scope.launch {
                                     val result = windowController.testAdbConnection(settings.adbLocalPort)
+                                    val found = result.discoveredPort
+                                    if (found != null && found != settings.adbLocalPort) {
+                                        updateSettings { it.copy(adbLocalPort = found) }
+                                    }
                                     if (!result.success) statusToast = result.message
+                                }
+                            },
+                            onDiscoverAdbPort = {
+                                scope.launch {
+                                    val result = windowController.discoverAdbPort(settings.adbLocalPort)
+                                    val found = result.discoveredPort
+                                    if (found != null) {
+                                        updateSettings { it.copy(adbLocalPort = found) }
+                                    }
+                                    statusToast = result.message
                                 }
                             },
                             onRefreshWindowTasks = {

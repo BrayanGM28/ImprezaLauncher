@@ -327,6 +327,9 @@ class ObdRepository(
             ids.add("fuel_rate")
             if ("speed" in ids) ids.add("economy")
         }
+        if ("baro" in ids) {
+            ids.add("altitude_baro")
+        }
         return ids
     }
 
@@ -344,7 +347,8 @@ class ObdRepository(
                 "fuel_rate" in cur.dialVariableIds ||
                 "economy" in cur.dialVariableIds
             val needSpeed = "economy" in cur.dialVariableIds
-            val derivedIds = setOf("est_power_hp", "est_torque_nm", "fuel_rate", "economy")
+            val needBaro = "altitude_baro" in cur.dialVariableIds
+            val derivedIds = setOf("est_power_hp", "est_torque_nm", "fuel_rate", "economy", "altitude_baro")
 
             // Solo pedir variables visibles en diales + alertas básicas de seguridad
             val desiredIds = (cur.dialVariableIds + listOf(
@@ -357,6 +361,7 @@ class ObdRepository(
                 "fuel_level",
             ) + (if (needMaf) listOf("maf") else emptyList()) +
                 (if (needSpeed) listOf("speed") else emptyList()) +
+                (if (needBaro) listOf("baro") else emptyList()) +
                 (if (wantPowerOrTorque) listOf("torque_actual", "torque_ref") else emptyList()))
                 .filter { it in supportedIds && it !in derivedIds }
                 .distinct()
@@ -477,6 +482,15 @@ class ObdRepository(
                         lastValues["economy"] = kml
                         changed = true
                     }
+                }
+            }
+            val baroVal = lastValues["baro"]
+            if (baroVal != null && "altitude_baro" in cur.dialVariableIds) {
+                val altMeters = ObdCatalog.estimateAltitudeMeters(baroVal)
+                val prevAlt = lastValues["altitude_baro"]
+                if (prevAlt == null || abs(altMeters - prevAlt) >= 10.0) {
+                    lastValues["altitude_baro"] = altMeters
+                    changed = true
                 }
             }
 
